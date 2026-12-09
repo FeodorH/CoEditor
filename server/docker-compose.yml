@@ -1,0 +1,38 @@
+version: '3.8'
+
+services:
+  # Сервис базы данных
+  db:
+    image: postgres:17-alpine
+    container_name: coeditor-db
+    environment:
+      POSTGRES_USER: coeditor
+      POSTGRES_PASSWORD: coeditor
+      POSTGRES_DB: coeditor
+    ports:
+      - "5432:5432" # Левая часть — порт на вашем компьютере, правая — порт внутри контейнера
+    volumes:
+      - pgdata:/var/lib/postgresql/data # Постоянное хранилище данных
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coeditor"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Сервис вашего Clojure-сервера
+  app:
+    build: . # Собираем из Dockerfile в текущей директории
+    container_name: coeditor-app
+    environment:
+      # Здесь очень важно: хост БД — это "db" (имя сервиса), а не localhost!
+      COEDITOR_DB_URL: "jdbc:postgresql://db:5432/coeditor"
+      COEDITOR_DB_USER: coeditor
+      COEDITOR_DB_PASSWORD: coeditor
+    ports:
+      - "8080:8080" # Пробрасываем порт WebSocket-сервера
+    depends_on:
+      db:
+        condition: service_healthy # Ждём, пока БД будет готова, затем запускаем сервер
+
+volumes:
+  pgdata: # Объявляем именованный том для постоянного хранения данных БД
