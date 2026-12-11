@@ -17,10 +17,9 @@
                 :minimumIdle 2}))
 
 (defn start! [cfg]
-  (let [{:keys [db]} cfg
-        datasource (make-datasource db)]
+  (when @ds (stop!))  ; закрываем старый, если был
+  (let [datasource (make-datasource (:db cfg))]
     (reset! ds datasource)
-    (log/info "Пул соединений с БД создан:" (:jdbc-url db))
     datasource))
 
 (defn stop! []
