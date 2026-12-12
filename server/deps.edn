@@ -23,7 +23,7 @@
         org.clojure/core.async {:mvn/version "1.6.681"}}
 
  :aliases
-  {:run   {:main-opts ["-m" "coeditor.core"]}
+  {:run   {:main-opts ["-m" "coeditor.main"]}
    :cider {:extra-paths ["tests"]
            :extra-deps {nrepl/nrepl {:mvn/version "1.5.1"}
                         cider/cider-nrepl {:mvn/version "0.58.0"}}

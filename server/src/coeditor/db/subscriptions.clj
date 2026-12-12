@@ -7,8 +7,8 @@
   (jdbc/execute-one! ds
                      ["INSERT INTO subscriptions (connection_id, document_id, user_id)
                        VALUES (?, ?, ?)
-                       ON CONFLICT DO NOTHING"]
-                     [connection-id document-id user-id]))
+                       ON CONFLICT DO NOTHING"
+                      connection-id document-id user-id]))
 
 (defn unsubscribe!
   [ds connection-id document-id]

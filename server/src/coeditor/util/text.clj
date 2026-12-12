@@ -136,3 +136,11 @@
                  (+ pos-in-indep orig-len)
                  (conj acc between replacement)
                  (rest cs)))))))
+
+(defn replace-fragment
+  "Заменяет фрагмент текста в позиции [position, position+length) на replacement.
+   Позиции — в code points."
+  [^String text position length replacement]
+  (let [before (substring-cp text 0 position)
+        after  (substring-cp text (+ position length) (length-cp text))]
+    (str before replacement after)))

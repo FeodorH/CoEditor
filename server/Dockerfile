@@ -10,4 +10,4 @@ COPY resources ./resources
 
 EXPOSE 8080
 
-CMD ["clojure", "-M", "-m", "coeditor.core"]
+CMD ["clojure", "-M", "-m", "coeditor.main"]

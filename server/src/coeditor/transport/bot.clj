@@ -1,48 +1,32 @@
 (ns coeditor.transport.bot
-  "Клиент к боту. Отправляет батч с результатом воркера,
-   получает решения по конфликтам.
-   При таймауте или ошибке связи — возвращает :unresolved для всех конфликтов
-   (эскалация человеку), не бросает исключение."
+  "Клиент к боту. Бот выполняет анализ операций, автослияние независимых
+   и возвращает конфликтные группы (unresolved)."
   (:require [cheshire.core :as json]
             [clojure.tools.logging :as log]
             [coeditor.transport.ndjson :as ndjson]
             [coeditor.util.ids :as ids]))
 
-(defn- build-request
-  "Собирает запрос к боту: весь батч + результат воркера."
-  [{:keys [document_id base_version text operations]} worker-result request-id]
-  {:request_id request-id
-   :document_id document_id
-   :base_version base_version
-   :text text
-   :operations operations
-   :worker_result worker-result})
-
-(defn- parse-response
-  [request-id response-line expected-conflict-ids]
-  (let [resp (json/parse-string response-line true)]
-    (when-not (= (:request_id resp) request-id)
-      (throw (ex-info "Несовпадение request_id в ответе бота"
-                      {:expected request-id :actual (:request_id resp)})))
-    (let [resolved (into {} (map (juxt :conflict_id :text) (:resolved resp)))
-          unresolved (set (:unresolved resp))
-          missing (remove #(or (contains? resolved %) (contains? unresolved %))
-                          expected-conflict-ids)]
-      (when (seq missing)
-        (log/warn "Бот не вернул решение для конфликтов:" missing))
-      {:resolved resolved
-       :unresolved (into unresolved missing)})))
-
 (defn call-bot!
-  [conn request worker-result conflict-ids]
+  "Синхронно вызывает бота. Возвращает :result при status=ok,
+   бросает ex-info при status=error или ошибке связи."
+  [conn request]
   (let [request-id (ids/new-request-id)
-        payload (build-request request worker-result request-id)
+        payload (assoc request :request_id request-id)
         line (json/generate-string payload)]
     (try
-      (log/info "BOT: отправка запроса:" request-id)
-      (let [response-line (ndjson/call! conn line)]   ; <--- только ОДИН вызов
-        (parse-response request-id response-line conflict-ids))
+      (let [response-line (ndjson/call! conn line)
+            resp (json/parse-string response-line true)]
+        (when-not (= (:request_id resp) request-id)
+          (throw (ex-info "Несовпадение request_id в ответе бота"
+                          {:expected request-id :actual (:request_id resp)})))
+        (case (:status resp)
+          "ok"    (:result resp)
+          "error" (throw (ex-info (str "Ошибка бота: " (get-in resp [:error :code]))
+                                  {:error-code (get-in resp [:error :code])
+                                   :details (get-in resp [:error :details])}))
+          (throw (ex-info "Неизвестный статус в ответе бота" {:status (:status resp)}))))
+      (catch clojure.lang.ExceptionInfo e
+        (throw e))
       (catch Exception e
-        (log/error e "Ошибка при вызове бота — все конфликты эскалируются человеку")
-        {:resolved {}
-         :unresolved (set conflict-ids)}))))
+        (log/error e "Ошибка при вызове бота")
+        (throw (ex-info "Ошибка связи с ботом" {:request-id request-id} e))))))

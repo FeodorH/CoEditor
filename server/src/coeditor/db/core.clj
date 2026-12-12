@@ -17,9 +17,10 @@
                 :minimumIdle 2}))
 
 (defn start! [cfg]
-  (when @ds (stop!))  ; закрываем старый, если был
-  (let [datasource (make-datasource (:db cfg))]
+  (let [{:keys [db]} cfg
+        datasource (make-datasource db)]
     (reset! ds datasource)
+    (log/info "Пул соединений с БД создан:" (:jdbc-url db))
     datasource))
 
 (defn stop! []
@@ -42,9 +43,9 @@
     (log/info "Миграции применены")))
 
 (defmacro with-tx
-  "Выполняет body в транзакции. Возвращает результат body."
-  [& body]
-  `(jdbc/with-transaction [tx# (datasource)]
+  "Выполняет body в транзакции. Символ tx доступен в body."
+  [[tx-sym] & body]
+  `(jdbc/with-transaction [~tx-sym (datasource)]
      ~@body))
 
 (defn lock-document
