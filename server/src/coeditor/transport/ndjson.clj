@@ -72,5 +72,10 @@
   "Синхронный запрос-ответ: отправляет запрос, ждёт ответ.
    Возвращает строку ответа."
   [^Connection conn ^String request]
-  (send! conn request)
-  (recv! conn))
+  ;; Блокируем всё взаимодействие целиком: иначе два потока могут
+  ;; отправить запросы A/B, а ответы прочитать в порядке B/A.
+  ;; locking использует reentrant monitor, поэтому вложенные locking
+  ;; внутри send! и recv! безопасны.
+  (locking conn
+    (send! conn request)
+    (recv! conn)))

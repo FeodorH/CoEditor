@@ -1,6 +1,7 @@
 
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import router from './router/index.js'
 
 import PrimeVue from 'primevue/config'
 import Aura from '@primeuix/themes/aura'
@@ -15,12 +16,11 @@ const app = createApp(App)
 
 app.use(createPinia())
 
+app.use(router)
+
 app.use(PrimeVue, {
   theme: {
-    options: {
-      darkModeSelector: ".dark-mode",
-      cssLayer: false,
-    },
+    preset: Aura
   },
   Ripple: true,
   license: import.meta.env.VITE_PRIMEVUE_LICENSE,

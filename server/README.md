@@ -1,6 +1,6 @@
 # CoEditor Server
 
-Сервер для совместного редактирования документов с ботом-ассистентом. Отвечает за WebSocket-соединения с клиентами, хранение документов и конфликтов в PostgreSQL, а также за взаимодействие с ботом по TCP (NDJSON).
+Сервер для совместного редактирования документов. Отвечает за WebSocket-соединения с клиентами, хранение документов и конфликтов в PostgreSQL, а также за взаимодействие с Prolog Worker по TCP (NDJSON).
 
 ## 📋 Требования
 
@@ -26,7 +26,7 @@ server/
 │   ├── config.clj        # Чтение конфигурации
 │   ├── db/               # Слой БД (documents, batches, conflicts, subscriptions)
 │   ├── ws/               # WebSocket (server, router, events, registry)
-│   ├── transport/        # TCP-клиенты (ndjson, bot)
+│   ├── transport/        # TCP-клиенты (ndjson, worker)
 │   ├── service/          # Бизнес-логика (documents, conflicts, submit, scheduler)
 │   └── util/             # Утилиты (ids, json, text)
 └── tests/                # Тесты (плоские namespace'ы)
@@ -64,11 +64,10 @@ docker compose ps
           :user "coeditor"
           :password "coeditor"
           :pool-size 10}
- :worker {:host "localhost" :port 5050 :timeout-ms 15000}
- :bot    {:host "localhost" :port 5051 :timeout-ms 15000}}
+ :worker {:host "localhost" :port 5050 :timeout-ms 15000}}
 ```
 
-> **Важно:** параметры можно переопределить через переменные окружения (`COEDITOR_PORT`, `COEDITOR_DB_URL`, `COEDITOR_BOT_HOST` и т.д.). Это удобно для Docker.
+> **Важно:** параметры можно переопределить через переменные окружения (`COEDITOR_PORT`, `COEDITOR_DB_URL`, `COEDITOR_WORKER_HOST`, `COEDITOR_WORKER_PORT` и `COEDITOR_WORKER_TIMEOUT_MS`.). Это удобно для Docker.
 
 ### 4. Запустить сервер
 
@@ -78,7 +77,7 @@ docker compose ps
 docker compose up --build
 ```
 
-Это соберёт образ сервера и запустит его вместе с PostgreSQL. Сервер будет доступен на порту `8081`.
+Это соберёт образы сервера и Prolog Worker, затем запустит их вместе с PostgreSQL. WebSocket-сервер будет доступен на порту `8081`.
 
 #### Вариант Б: локально через Clojure CLI
 
@@ -95,7 +94,7 @@ clojure -M:run
 При старте сервер:
 1. Подключается к PostgreSQL.
 2. Применяет миграции (создаёт таблицы).
-3. Пытается подключиться к боту (`localhost:5051`). Если бот не запущен — логирует `WARN` и продолжает работу.
+3. Подключается к Prolog Worker (`localhost:5050`). Если Worker не запущен — логирует `WARN` и продолжает работу.
 4. Запускает WebSocket-сервер на порту `8081`.
 
 **Ожидаемый вывод:**
@@ -110,9 +109,9 @@ INFO coeditor.ws.server - Запуск WebSocket-сервера на порту 
 INFO coeditor.main - Сервер готов. WebSocket слушает порт 8081
 ```
 
-Если бот недоступен, вы увидите:
+Если Prolog Worker недоступен, вы увидите:
 ```
-WARN coeditor.main - Bot недоступен на localhost:5051. Сервер запустится, но submit_changes будет возвращать ошибку.
+WARN coeditor.main - Prolog Worker недоступен на localhost:5050. Сервер запустится, но submit_changes будет возвращать ошибку.
 ```
 
 ## 🧪 Проверка работоспособности
@@ -141,9 +140,9 @@ npx wscat -c ws://localhost:8081
 {"type":"response","request_id":"req-1","status":"ok","payload":{"documents":[]}}
 ```
 
-### Проверить `submit_changes` (требуется бот)
+### Проверить `submit_changes` (требуется Prolog Worker)
 
-Если бот запущен на `localhost:5051`, отправьте:
+Если Prolog Worker запущен на `localhost:5050`, отправьте:
 ```json
 {"type":"document.submit_changes","request_id":"req-2","payload":{"document_id":1,"batch_id":"batch-1","base_version":1,"operations":[{"operation_id":"op-001","type":"insert","position":0,"delete_length":0,"insert_text":"Hello "}]}}
 ```
@@ -153,19 +152,19 @@ npx wscat -c ws://localhost:8081
 {"type":"response","request_id":"req-2","status":"ok","payload":{"version":2,"content":"Hello ","processed_operation_ids":["op-001"],"created_conflict_ids":[]}}
 ```
 
-Если бот не запущен:
+Если Prolog Worker не запущен:
 ```json
-{"type":"response","request_id":"req-2","status":"error","error":{"code":"bot_unavailable","message":"Бот не подключён"}}
+{"type":"response","request_id":"req-2","status":"error","error":{"code":"worker_unavailable","message":"Prolog Worker не подключён"}}
 ```
 
-## 🔌 Взаимодействие с ботом
+## 🔌 Взаимодействие с Prolog Worker
 
-Сервер подключается к боту по **TCP NDJSON** на `localhost:5051` (порт настраивается в `config.edn`). Формат запроса и ответа — см. в `transport/bot.clj`.
+Сервер подключается к Prolog Worker по **TCP NDJSON** на `localhost:5050` (порт настраивается в `config.edn`). Формат запроса и ответа — см. в `transport/worker.clj`.
 
 **Важно:**
-- Бот должен быть запущен **до** старта сервера (или сервер нужно перезапустить после запуска бота).
-- Бот должен отвечать на NDJSON (одна строка JSON + `\n`).
-- Если бот недоступен при старте, сервер всё равно запустится, но `submit_changes` будет возвращать `bot_unavailable`.
+- Prolog Worker должен быть запущен до старта сервера (или сервер нужно перезапустить после запуска Worker).
+- Prolog Worker должен отвечать на NDJSON (одна строка JSON + `\n`).
+- Если Prolog Worker недоступен при старте, сервер всё равно запустится, но `submit_changes` будет возвращать `worker_unavailable`.
 
 ## 🗄️ Работа с БД
 
@@ -198,8 +197,9 @@ docker compose up -d db
 | `COEDITOR_DB_URL` | `jdbc:postgresql://localhost:5432/coeditor` | DSN PostgreSQL |
 | `COEDITOR_DB_USER` | `coeditor` | Пользователь БД |
 | `COEDITOR_DB_PASSWORD` | `coeditor` | Пароль БД |
-| `COEDITOR_BOT_HOST` | `localhost` | Хост бота |
-| `COEDITOR_BOT_PORT` | `5051` | Порт бота |
+| `COEDITOR_WORKER_HOST` | `localhost` | Хост Prolog Worker |
+| `COEDITOR_WORKER_PORT` | `5050` | Порт Prolog Worker |
+| `COEDITOR_WORKER_TIMEOUT_MS` | `15000` | Таймаут TCP в миллисекундах |
 
 ## 🐳 Docker
 
@@ -216,11 +216,11 @@ docker run -d \
   --name coeditor-server \
   -p 8081:8081 \
   -e COEDITOR_DB_URL="jdbc:postgresql://host.docker.internal:5432/coeditor" \
-  -e COEDITOR_BOT_HOST="host.docker.internal" \
+  -e COEDITOR_WORKER_HOST="host.docker.internal" \
   coeditor-server
 ```
 
-> `host.docker.internal` — специальный хост, который позволяет контейнеру обращаться к `localhost` хост-машины (где запущены PostgreSQL и бот).
+> `host.docker.internal` — специальный хост, который позволяет контейнеру обращаться к `localhost` хост-машины (где запущены PostgreSQL и Prolog Worker).
 
 ## 🛠️ Troubleshooting
 
@@ -233,13 +233,13 @@ taskkill /PID <PID> /F
 ```
 Или измените порт в `config.edn` / через `COEDITOR_PORT`.
 
-### `Connection refused` при подключении к боту
+### `Connection refused` при подключении к Prolog Worker
 
-Бот не запущен или слушает другой порт. Проверьте:
+Prolog Worker не запущен или слушает другой порт. Проверьте:
 ```powershell
-netstat -ano | findstr :5051
+netstat -ano | findstr :5050
 ```
-Если порт не слушается — запустите бота.
+Если порт не слушается — запустите Prolog Worker.
 
 ### `relation "documents" does not exist`
 
@@ -252,3 +252,12 @@ netstat -ano | findstr :5051
 ### `No such namespace: ...` в REPL
 
 После перезапуска REPL все `require` нужно выполнять заново. Используйте `(require 'coeditor.main)` (без `:reload`) или перезапустите Jack-in.
+
+
+### Запуск автоматических тестов
+
+Из каталога `server` выполните:
+
+```bash
+clojure -M:test -e "(require 'ndjson-test 'worker-test 'text-test 'scheduler-test) (clojure.test/run-tests 'ndjson-test 'worker-test 'text-test 'scheduler-test)"
+```

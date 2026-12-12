@@ -1,0 +1,66 @@
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: coeditor-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: coeditor
+      POSTGRES_PASSWORD: coeditor
+      POSTGRES_DB: coeditor
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coeditor -d coeditor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - coeditor-network
+
+  worker:
+    container_name: coeditor-worker
+    build:
+      context: ./bot
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "5050"
+    networks:
+      - coeditor-network
+
+  app:
+    container_name: coeditor-app
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      COEDITOR_PORT: "8081"
+
+      COEDITOR_DB_URL: jdbc:postgresql://db:5432/coeditor
+      COEDITOR_DB_USER: coeditor
+      COEDITOR_DB_PASSWORD: coeditor
+
+      COEDITOR_WORKER_HOST: worker
+      COEDITOR_WORKER_PORT: "5050"
+      COEDITOR_WORKER_TIMEOUT_MS: "15000"
+    ports:
+      - "8081:8081"
+    depends_on:
+      db:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    networks:
+      - coeditor-network
+
+volumes:
+  pgdata:
+
+networks:
+  coeditor-network:
+    driver: bridge

@@ -45,7 +45,7 @@ encode_message(Dict, Result) :-
         catch(
             with_output_to(
                 string(JsonLine),
-                json_write_dict(current_output, Dict)
+                json_write_dict(current_output, Dict, [width(0)])
             ),
             _,
             fail

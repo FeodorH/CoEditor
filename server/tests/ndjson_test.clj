@@ -50,6 +50,33 @@
       (finally
         (.close server)))))
 
+
+(deftest concurrent-call-test
+  (let [{:keys [server port]} (start-test-server
+                               (fn [line]
+                                 (Thread/sleep 5)
+                                 (let [data (json/parse-string line true)]
+                                   (json/generate-string {:echo (:msg data)}))))]
+    (try
+      (let [conn (ndjson/connect "127.0.0.1" port 5000)]
+        (try
+          (let [start (promise)
+                calls (mapv (fn [n]
+                              (future
+                                @start
+                                (let [message (str "request-" n)
+                                      response (ndjson/call! conn
+                                                            (json/generate-string {:msg message}))]
+                                  (:echo (json/parse-string response true)))))
+                            (range 20))]
+            (deliver start true)
+            (is (= (sort (mapv #(str "request-" %) (range 20)))
+                   (sort (mapv deref calls)))))
+          (finally
+            (ndjson/close! conn))))
+      (finally
+        (.close server)))))
+
 (deftest timeout-test
   (let [{:keys [server port]} (start-test-server (fn [_] (Thread/sleep 5000) "{}"))]
     (try

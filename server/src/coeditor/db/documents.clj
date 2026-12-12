@@ -9,7 +9,7 @@
   (jdbc/execute! ds
                  ["SELECT d.id, d.title, d.version, d.updated_at,
                           (SELECT COUNT(*) FROM conflicts c
-                           WHERE c.document_id = d.id AND c.status = 'escalated_to_human') AS unresolved_conflicts
+                           WHERE c.document_id = d.id AND c.status = 'unresolved') AS unresolved_conflicts
                    FROM documents d
                    ORDER BY d.updated_at DESC"]
                  {:builder-fn rs/as-unqualified-lower-maps}))

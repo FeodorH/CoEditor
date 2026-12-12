@@ -38,6 +38,9 @@
 (deftest call-worker-success-test
   (let [{:keys [server port]} (start-mock-worker
                                [(fn [req]
+                                  (is (= "server-user-1" (get-in req [:operations 0 :user_id])))
+                                  (is (= 15 (get-in req [:operations 0 :document_id])))
+                                  (is (= 7 (get-in req [:operations 0 :base_version])))
                                   {:request_id (:request_id req)
                                    :status "ok"
                                    :result {:merged_text "Hello team!"
@@ -49,8 +52,9 @@
                                             {:document_id 15
                                              :base_version 7
                                              :text "Hello world"
-                                             :operations [{:operation_id "op-001"
-                                                           :user_id 1
+                                             :user_id "server-user-1"
+                                            :operations [{:operation_id "op-001"
+                                                           :user_id "client-forged-user"
                                                            :type "replace"
                                                            :position 6
                                                            :delete_length 5

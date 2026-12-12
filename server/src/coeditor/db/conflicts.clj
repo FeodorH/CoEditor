@@ -1,7 +1,22 @@
+
 (ns coeditor.db.conflicts
   (:require [cheshire.core :as json]
             [next.jdbc :as jdbc]
-            [next.jdbc.result-set :as rs]))
+            [next.jdbc.result-set :as rs])
+  (:import [org.postgresql.util PGobject]))
+
+(defn- decode-jsonb
+  [value]
+  (if (instance? PGobject value)
+    (json/parse-string (.getValue ^PGobject value) true)
+    value))
+
+(defn- decode-conflict
+  [conflict]
+  (when conflict
+    (-> conflict
+        (update :operation_ids decode-jsonb)
+        (update :variants decode-jsonb))))
 
 (defn list-by-document
   "Возвращает конфликты по документу. Если status задан — фильтрует."
@@ -10,15 +25,18 @@
               "SELECT * FROM conflicts WHERE document_id = ? AND status = ? ORDER BY position"
               "SELECT * FROM conflicts WHERE document_id = ? ORDER BY position")
         params (if status [document-id status] [document-id])]
-    (jdbc/execute! ds (into [sql] params)
-                   {:builder-fn rs/as-unqualified-lower-maps})))
+    (mapv decode-conflict
+          (jdbc/execute! ds
+                         (into [sql] params)
+                         {:builder-fn rs/as-unqualified-lower-maps}))))
 
 (defn get-for-update
   "Блокирует конфликт на время транзакции."
   [tx conflict-id]
-  (jdbc/execute-one! tx
-                     ["SELECT * FROM conflicts WHERE id = ? FOR UPDATE" conflict-id]
-                     {:builder-fn rs/as-unqualified-lower-maps}))
+  (decode-conflict
+   (jdbc/execute-one! tx
+                      ["SELECT * FROM conflicts WHERE id = ? FOR UPDATE" conflict-id]
+                      {:builder-fn rs/as-unqualified-lower-maps})))
 
 (defn insert-many!
   "Вставляет несколько конфликтов. Возвращает nil."
@@ -29,8 +47,8 @@
                        ["INSERT INTO conflicts
                          (id, document_id, batch_id, position, original_text,
                           operation_ids, variants, status, resolved_text, resolved_by)
-                         VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?)"]
-                       [id document_id batch_id position original_text
+                         VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?)"
+                        id document_id batch_id position original_text
                         (json/generate-string operation_ids)
                         (json/generate-string variants)
                         status resolved_text resolved_by])))
@@ -41,5 +59,5 @@
   (jdbc/execute-one! tx
                      ["UPDATE conflicts
                        SET status = ?, resolved_text = ?, resolved_by = ?, resolved_at = now()
-                       WHERE id = ?"]
-                     [status resolved-text resolved-by conflict-id]))
+                       WHERE id = ?"
+                      status resolved-text resolved-by conflict-id]))

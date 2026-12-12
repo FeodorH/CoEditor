@@ -69,9 +69,24 @@
         (ok-response request_id {:conflicts confs}))
 
       "conflict.resolve"
-      (let [result (svc-conflicts/resolve-conflict! ds (:document_id payload) (:conflict_id payload)
-                                                    (:resolution_text payload) user-id)]
-        (events/conflict-resolved (:document_id payload) (:conflict_id payload) (:version result))
-        (ok-response request_id result))
+        (let [document-id (:document_id payload)
+              conflict-id (:conflict_id payload)
+              resolution-text (:resolution_text payload)
+              result (svc-conflicts/resolve-conflict! ds document-id conflict-id
+                                                      resolution-text user-id)]
+          (when (= "resolved" (:result result))
+            ;; Сначала обновляем текст документа у всех подписчиков.
+            (events/document-updated document-id
+                                     (:version result)
+                                     (:content result)
+                                     user-id)
+        
+            ;; Затем сообщаем о разрешении конфликта.
+            (events/conflict-resolved document-id
+                                      conflict-id
+                                      (:version result)
+                                      resolution-text
+                                      user-id))
+          (ok-response request_id result))
 
       (err-response request_id "invalid_operation" (str "Неизвестный тип команды: " type)))))

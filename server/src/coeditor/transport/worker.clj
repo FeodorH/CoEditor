@@ -39,7 +39,7 @@
   "Собирает запрос к воркеру.
    operations — операции в формате клиента (без user_id/document_id/base_version),
    сервер добавляет их сам (раздел 6 клиентского контракта)."
-  [{:keys [document_id base_version text operations]} request-id]
+  [{:keys [document_id base_version text operations user_id]} request-id]
   {:request_id request-id
    :document_id document_id
    :base_version base_version
@@ -48,7 +48,7 @@
                        (assoc op
                               :document_id document_id
                               :base_version base_version
-                              :user_id (:user_id op)))
+                              :user_id user_id))
                      operations)})
 
 ;; ============================================================

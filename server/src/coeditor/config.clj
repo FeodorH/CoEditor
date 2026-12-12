@@ -36,12 +36,9 @@
         (assoc-in [:worker :port]
                   (or (parse-int (env "COEDITOR_WORKER_PORT"))
                       (get-in base [:worker :port])))
-        (assoc-in [:bot :host]
-                  (or (env "COEDITOR_BOT_HOST")
-                      (get-in base [:bot :host])))
-        (assoc-in [:bot :port]
-                  (or (parse-int (env "COEDITOR_BOT_PORT"))
-                      (get-in base [:bot :port]))))))
+        (assoc-in [:worker :timeout-ms]
+                  (or (parse-int (env "COEDITOR_WORKER_TIMEOUT_MS"))
+                      (get-in base [:worker :timeout-ms]))))))
 
 (defn validate-config!
   "Проверяет, что обязательные поля заданы. Бросает ex-info при ошибке."
@@ -51,7 +48,7 @@
                            [[:db :password] string? "db.password обязателен"]
                            [[:server :port] pos-int? "server.port должен быть > 0"]
                            [[:worker :port] pos-int? "worker.port должен быть > 0"]
-                           [[:bot :port]    pos-int? "bot.port должен быть > 0"]]]
+                           [[:worker :timeout-ms] pos-int? "worker.timeout-ms должен быть > 0"]]]
     (let [v (get-in cfg path)]
       (when-not (pred v)
         (throw (ex-info (str "Неверная конфигурация: " msg)

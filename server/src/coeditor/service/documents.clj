@@ -15,7 +15,7 @@
     (when-not doc
       (throw (ex-info "document_not_found" {:document_id document-id})))
     (subs/subscribe! ds connection-id document-id user-id)
-    (let [conflicts-list (conflicts/list-by-document ds document-id "escalated_to_human")
+    (let [conflicts-list (conflicts/list-by-document ds document-id "unresolved")
           participants (mapv (fn [s] {:user_id (:user_id s)
                                       :connection_id (:connection_id s)})
                              (subs/list-by-document ds document-id))]

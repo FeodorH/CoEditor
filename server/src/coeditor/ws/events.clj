@@ -29,13 +29,16 @@
                           :payload {:document_id document-id
                                     :conflicts conflicts}}))
 
-(defn conflict-resolved [document-id conflict-id version]
+(defn conflict-resolved
+  [document-id conflict-id version resolution-text resolved-by]
   (broadcast-to-document document-id
                          {:type "conflict.resolved"
                           :event_id (ids/new-event-id)
                           :payload {:document_id document-id
                                     :conflict_id conflict-id
-                                    :version version}}))
+                                    :version version
+                                    :resolution_text resolution-text
+                                    :resolved_by resolved-by}}))
 
 (defn participant-joined [document-id user-id]
   (broadcast-to-document document-id
