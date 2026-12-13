@@ -61,66 +61,53 @@ export const useEditorStore = defineStore('editor', {
     },
 
     async submitChanges({ batchId, operations }) {
-      if (!this.document) {
-        throw new Error('Документ не открыт')
-      }
-      if (!Array.isArray(operations) || operations.length === 0) {
-        throw new Error('Нет операций для отправки')
-      }
+    if (!this.document) throw new Error('Документ не открыт')
+    if (!Array.isArray(operations) || operations.length === 0) {
+      throw new Error('Нет операций для отправки')
+    }
 
-      this.submitting = true
-      this.error = null
+    this.submitting = true
+    this.error = null
 
-      const baseVersion = this.document.version ?? 0
-      const payload = {
+    try {
+      const result = await api.submitChanges({
         documentId: this.document.id,
         batchId,
-        baseVersion,
+        baseVersion: this.document.version,
         operations,
+      })
+
+      console.debug('[submitChanges] ←', result)
+
+      // version — обязательное поле ответа
+      if (result?.version != null) {
+        this.document.version = result.version
       }
 
-      try {
-        console.debug('[submitChanges] →', payload)
-        const result = await api.submitChanges(payload)
-        console.debug('[submitChanges] ←', result)
-
-        // 1) бэк вернул актуальный документ
-        if (result?.document) {
-          this.document = { ...this.document, ...result.document }
-          const nextContent = result.document.content ?? this.content
-          this.content = nextContent
-          this.originalContent = nextContent
-        } else {
-          // 2) бэк вернул только версию / конфликты
-          const nextVersion =
-            result?.version ?? result?.document_version ?? result?.new_version
-
-          if (nextVersion != null) {
-            this.document.version = nextVersion
-          } else {
-            console.warn(
-              '[submitChanges] бэк не вернул version — локально инкрементим (хрупко)'
-            )
-            this.document.version = (this.document.version ?? 0) + 1
-          }
-
-          this.originalContent = this.content
-        }
-
-        // 3) если бэк вернул конфликты — обновим
-        if (Array.isArray(result?.conflicts)) {
-          this.conflicts = result.conflicts
-        }
-
-        return result
-      } catch (error) {
-        console.error('[submitChanges] error', error)
-        this.error = error.message || 'Не удалось отправить изменения'
-        throw error
-      } finally {
-        this.submitting = false
+      // content — сервер вернул актуальный текст (может отличаться,
+      // если часть операций ушла в конфликт / была нормализована)
+      if (typeof result?.content === 'string') {
+        this.content = result.content
+        this.originalContent = result.content
+      } else {
+        // страховка: считаем, что сервер применил всё как есть
+        this.originalContent = this.content
       }
-    },
+
+      // если появились конфликты — подтянем их актуальный список
+      if (Array.isArray(result?.created_conflict_ids) && result.created_conflict_ids.length) {
+        await this.loadConflicts()
+      }
+
+      return result
+    } catch (error) {
+      console.error('[submitChanges] error', error)
+      this.error = error.message || 'Не удалось отправить изменения'
+      throw error
+    } finally {
+      this.submitting = false
+    }
+  },
 
     async loadConflicts(status = 'unresolved') {
       if (!this.document) return []
@@ -135,8 +122,34 @@ export const useEditorStore = defineStore('editor', {
 
     async resolveConflict(conflictId, resolutionText) {
       if (!this.document) throw new Error('Документ не открыт')
-      await api.resolveConflict(this.document.id, conflictId, resolutionText)
-      this.conflicts = this.conflicts.filter((c) => c.id !== conflictId)
+
+      this.error = null
+
+      try {
+        const result = await api.resolveConflict(
+          this.document.id,
+          conflictId,
+          resolutionText
+        )
+        console.debug('[resolveConflict] ←', result)
+
+        if (result?.version != null) {
+          this.document.version = result.version
+        }
+
+        if (typeof result?.content === 'string') {
+          this.content = result.content
+          this.originalContent = result.content
+        }
+
+        this.conflicts = this.conflicts.filter((c) => c.id !== conflictId)
+
+        return result
+      } catch (error) {
+        console.error('[resolveConflict] error', error)
+        this.error = error.message || 'Не удалось разрешить конфликт'
+        throw error
+      }
     },
 
     async closeDocument() {

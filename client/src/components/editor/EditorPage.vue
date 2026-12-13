@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed,ref, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import Toolbar from 'primevue/toolbar'
@@ -13,6 +13,7 @@ import Panel from 'primevue/panel'
 import Divider from 'primevue/divider'
 
 import { useEditorStore } from '../../stores/editorStore.js'
+import { buildOperations } from '../utils/textDiff.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,7 +29,7 @@ const isDirty = computed(() => editorStore.isDirty)
 const participants = computed(() => editorStore.participants)
 const conflicts = computed(() => editorStore.conflicts)
 const loading = computed(() => editorStore.loading)
-const submitting = computed(() => editorStore.submitting)   // ← новое
+const submitting = computed(() => editorStore.submitting)
 const submitError = computed(() => editorStore.error)
 
 function participantLabel(p) {
@@ -46,8 +47,7 @@ function conflictTitle(c) {
 }
 
 onMounted(async () => {
-  const id = Number(route.params.id)
-  await editorStore.openDocument(id)
+  await editorStore.openDocument(Number(route.params.id))
   if (editorStore.document) editorStore.loadConflicts()
 })
 
@@ -57,30 +57,112 @@ onUnmounted(() => {
 
 const goBack = () => router.push('/documents')
 
-function createBatchId() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
-  return `batch-${Date.now()}-${Math.random().toString(16).slice(2)}`
-}
-
 const submitChanges = async () => {
-  console.log('[submitChanges] click', {
-    isDirty: isDirty.value,
-    submitting: submitting.value,
-    contentLen: editorStore.content.length,
-    originalLen: editorStore.originalContent.length,
-    version: editorStore.document?.version,
-  })
-
   if (!isDirty.value || submitting.value) return
 
+  const operations = buildOperations(
+    editorStore.originalContent,
+    editorStore.content
+  )
+
+  console.log('[submitChanges] operations', operations)
+
+  if (operations.length === 0) {
+    // строки совпали — нечего отправлять
+    editorStore.originalContent = editorStore.content
+    return
+  }
+
   try {
-    await editorStore.submitChanges({
-      batchId: createBatchId(),
-      // ⚠️ формат операций должен совпадать с тем, что ждёт бэкенд
-      operations: [{ type: 'replace_content', content: editorStore.content }],
+    const result = await editorStore.submitChanges({
+      batchId: crypto.randomUUID(),
+      operations,
     })
+    console.log('[submitChanges] ok, version =', result.version)
+  } catch (err) {
+    console.error('[submitChanges] fail', err.code, err.message)
+  }
+}
+
+// решение конфликтов
+
+
+function shortUser(userId) {
+  if (!userId) return '—'
+  const s = String(userId)
+  return s.length > 8 ? s.slice(0, 8) + '…' : s
+}
+
+function shortId(id) {
+  if (!id) return '—'
+  const s = String(id)
+  return s.length > 8 ? s.slice(0, 8) + '…' : s
+}
+
+// Исходный вид конфликта в формате git-merge
+function conflictAsMarkerText(conflict) {
+  const lines = ['<<<', conflict.original_text || '(пусто)']
+  for (const v of conflict.variants ?? []) {
+    lines.push('===')
+    lines.push(`[${shortUser(v.user_id)}] ${v.text || '(пустая вставка)'}`)
+  }
+  lines.push('>>>')
+  return lines.join('\n')
+}
+
+// Черновик на каждый конфликт; если пользователь не трогал — маркерный текст
+const draftByConflict = ref({})
+
+function draftFor(conflict) {
+  return draftByConflict.value[conflict.id] ?? conflictAsMarkerText(conflict)
+}
+function setDraft(conflict, value) {
+  draftByConflict.value[conflict.id] = value
+}
+
+const resolvingId = ref(null)
+
+const MARKER_LINE_RE = /^(<<<|===|>>>)\s*$/
+const PLACEHOLDERS = new Set(['(пусто)', '(пустая вставка)'])
+
+// Убирает маркеры, префиксы [user-...] и служебные заглушки
+function cleanResolution(text) {
+  return text
+    .split('\n')
+    .filter((line) => !MARKER_LINE_RE.test(line))
+    .map((line) => line.replace(/^\[[^\]]+\]\s?/, ''))
+    .filter((line) => !PLACEHOLDERS.has(line.trim()))
+    .join('\n')
+}
+
+async function resolveEdited(conflict) {
+  if (resolvingId.value) return
+
+  const draft = draftFor(conflict)
+
+  // если пользователь ничего не поправил — предупредим
+  if (/^(<<<|===|>>>)\s*$/m.test(draft)) {
+    const ok = window.confirm(
+      'В поле ещё остались маркеры конфликта (<<<, ===, >>>). ' +
+      'Они будут удалены, а весь текст между ними склеится. Продолжить?'
+    )
+    if (!ok) return
+  }
+
+  const resolutionText = cleanResolution(draft)
+
+  resolvingId.value = conflict.id
+  try {
+    await editorStore.resolveConflict(conflict.id, resolutionText)
+
+    // чистим черновик — конфликт уйдёт из списка
+    const next = { ...draftByConflict.value }
+    delete next[conflict.id]
+    draftByConflict.value = next
   } catch {
-    // ошибка уже в editorStore.error — покажем баннер
+    // ошибка уже в editorStore.error — покажется в баннере
+  } finally {
+    resolvingId.value = null
   }
 }
 </script>
@@ -252,10 +334,7 @@ const submitChanges = async () => {
               <template #header>
                 <div class="flex align-items-center gap-2">
                   <span>Конфликты</span>
-                  <Tag
-                    :value="conflicts.length"
-                    severity="warn"
-                  />
+                  <Tag :value="conflicts.length" severity="warn" />
                 </div>
               </template>
 
@@ -269,25 +348,30 @@ const submitChanges = async () => {
                   class="flex flex-column gap-2"
                 >
                   <div class="flex justify-content-between align-items-center">
-                    <strong>Конфликт #{{ conflict.id }}</strong>
+                    <strong>Конфликт #{{ shortId(conflict.id) }}</strong>
                     <Tag value="Не разрешён" severity="warn" />
                   </div>
 
-                  <span class="text-color-secondary text-sm">
-                    {{ conflictTitle(conflict) }}
-                  </span>
-
-                  <small v-if="conflict.variants != null">
-                    Вариантов: {{ conflict.variants }}
+                  <small class="text-color-secondary">
+                    Позиция: {{ conflict.position }}
                   </small>
 
+                  <Textarea
+                    :model-value="draftFor(conflict)"
+                    class="w-full font-mono text-sm"
+                    rows="8"
+                    autoResize
+                    @update:model-value="(v) => setDraft(conflict, v)"
+                  />
+
                   <Button
-                    label="Просмотреть"
-                    icon="pi pi-eye"
-                    severity="secondary"
-                    outlined
+                    label="Разрешить конфликт"
+                    icon="pi pi-check"
+                    severity="success"
                     size="small"
-                    disabled
+                    :loading="resolvingId === conflict.id"
+                    :disabled="resolvingId !== null && resolvingId !== conflict.id"
+                    @click="resolveEdited(conflict)"
                   />
                 </div>
               </div>
@@ -301,6 +385,7 @@ const submitChanges = async () => {
         </div>
 
       </div>
+      
     </template>
   </div>
 </template>
