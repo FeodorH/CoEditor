@@ -8,4 +8,8 @@
 
  :worker {:host "localhost"
           :port 5050
-          :timeout-ms 15000}}
+          :timeout-ms 15000}
+
+ :operation-queue {:collection-timeout-ms 5000
+                   :max-batches-per-group 10
+                   :max-queued-groups-per-document 1000}}

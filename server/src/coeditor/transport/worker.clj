@@ -48,7 +48,7 @@
                        (assoc op
                               :document_id document_id
                               :base_version base_version
-                              :user_id user_id))
+                              :user_id (or (:user_id op) user_id)))
                      operations)})
 
 ;; ============================================================

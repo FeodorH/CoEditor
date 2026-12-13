@@ -8,6 +8,20 @@
             [clojure.tools.logging :as log]))
 
 (defonce ctx (atom nil))
+(defonce ^:private published-versions (atom {}))
+
+(defn- publish-group-events-once! [document-id result user-id ds]
+  (let [version (:version result)
+        publish? (locking published-versions
+                   (let [previous (get @published-versions document-id 0)]
+                     (when (> version previous)
+                       (swap! published-versions assoc document-id version)
+                       true)))]
+    (when publish?
+      (events/document-updated document-id version (:content result) user-id)
+      (when (seq (:created_conflict_ids result))
+        (let [confs (svc-conflicts/list-conflicts ds document-id nil)]
+          (events/conflict-created document-id confs))))))
 
 (defn init! [c] (reset! ctx c))
 
@@ -19,7 +33,7 @@
    :error {:code code :message message}})
 
 (defn dispatch [connection-id {:keys [type request_id payload]}]
-  (let [{:keys [ds submit-fn]} @ctx
+  (let [{:keys [ds queue-submit-fn]} @ctx
         user-id (get-in (registry/connection-info connection-id) [:user_id])]
     (case type
       "document.list"
@@ -52,19 +66,13 @@
           (ok-response request_id {}))
 
       "document.submit_changes"
-      (let [r @(svc-submit/submit-changes! submit-fn @ctx
-                                           (assoc payload :user_id user-id))]
-        (if (instance? Exception r)
-          (throw r)
-          (let [result r]
-            (events/document-updated (:document_id payload)
-                                     (:version result)
-                                     (:content result)
-                                     user-id)
-            (when (seq (:created_conflict_ids result))
-              (let [confs (svc-conflicts/list-conflicts ds (:document_id payload) nil)]
-                (events/conflict-created (:document_id payload) confs)))
-            (ok-response request_id result))))
+      (let [queued-result (svc-submit/submit-changes! queue-submit-fn @ctx
+                                                       (assoc payload :user_id user-id))
+            result @queued-result]
+        (when (instance? Throwable result)
+          (throw result))
+        (publish-group-events-once! (:document_id payload) result user-id ds)
+        (ok-response request_id result))
 
       "conflict.list"
       (let [confs (svc-conflicts/list-conflicts ds (:document_id payload) (:status payload))]

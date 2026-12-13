@@ -60,7 +60,30 @@ export const useEditorStore = defineStore('editor', {
       this.content = value
     },
 
-    async submitChanges({ batchId, operations }) {
+    async renameDocument(title) {
+    if (!this.document) throw new Error('Документ не открыт')
+
+    const trimmed = (title ?? '').trim()
+    if (!trimmed || trimmed === this.document.title) return
+
+    this.error = null
+    try {
+      const result = await api.renameDocument(this.document.id, trimmed)
+
+      // по контракту document.rename в ответе ждём { document }, но
+      // страхуемся на случай, если сервер вернёт только title
+      const nextTitle =
+        result?.document?.title ?? result?.title ?? trimmed
+
+      this.document.title = nextTitle
+      return nextTitle
+    } catch (error) {
+      this.error = error.message
+      throw error
+    }
+  },
+
+    async submitChanges({ batchId, operations, baseVersion = this.document?.version }) {
     if (!this.document) throw new Error('Документ не открыт')
     if (!Array.isArray(operations) || operations.length === 0) {
       throw new Error('Нет операций для отправки')
@@ -73,7 +96,7 @@ export const useEditorStore = defineStore('editor', {
       const result = await api.submitChanges({
         documentId: this.document.id,
         batchId,
-        baseVersion: this.document.version,
+        baseVersion,
         operations,
       })
 

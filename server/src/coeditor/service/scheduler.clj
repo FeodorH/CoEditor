@@ -1,147 +1,188 @@
 (ns coeditor.service.scheduler
-  "Двухуровневая очередь задач:
-   1. Группировка по (document-id, base-version) с окном сбора.
-   2. Последовательная обработка групп для одного document-id."
-  (:require [clojure.core.async :as async]
-            [clojure.tools.logging :as log])
-  (:import [java.util.concurrent ScheduledExecutorService Executors TimeUnit
-            ScheduledFuture]))
+  "Очередь группирует запросы по [document-id base-version] и
+   последовательно обрабатывает закрытые группы в пределах документа."
+  (:require [clojure.tools.logging :as log])
+  (:import [java.util.concurrent LinkedBlockingQueue TimeUnit Executors
+            ScheduledFuture RejectedExecutionException ThreadPoolExecutor
+            ThreadPoolExecutor$AbortPolicy]))
 
-;; ============================================================
-;; Состояние
-;; ============================================================
-
-(defonce queues (atom {}))   ; document-id → channel
-(defonce groups (atom {}))   ; [document-id base-version] → {:tasks [...] :timer ...}
+(defonce queues (atom {}))
+(defonce groups (atom {}))
 (defonce scheduler-executor
   (Executors/newScheduledThreadPool
-   4
+   2
    (reify java.util.concurrent.ThreadFactory
-     (newThread [_ r]
-       (doto (Thread. r)
+     (newThread [_ runnable]
+       (doto (Thread. runnable "coeditor-group-timer")
          (.setDaemon true))))))
+(defonce ^:private state-lock (Object.))
+(defonce ^:private queue-config (atom {:collection-timeout-ms 5000
+                                      :max-batches-per-group 10
+                                      :max-queued-groups-per-document 1000}))
 
-(def ^:dynamic *max-wait-ms* 500)
-(def ^:dynamic *max-batch-size* 10)
+;; Dynamic overrides are retained for existing tests.
+(def ^:dynamic *max-wait-ms* nil)
+(def ^:dynamic *max-batch-size* nil)
+(def ^:dynamic *max-queue-size* nil)
 
-;; ============================================================
-;; Внешний уровень: очередь на document-id
-;; ============================================================
+(defn configure!
+  "Настраивает очередь из секции :operation-queue конфигурации сервера."
+  [cfg]
+  (let [settings (merge @queue-config (:operation-queue cfg))]
+    (doseq [[k v] settings]
+      (when-not (and (integer? v) (pos? v))
+        (throw (ex-info "Некорректная настройка очереди" {:setting k :value v}))))
+    (reset! queue-config settings)
+    settings))
 
-(defn- start-worker!
-  "Выделенный поток на document-id: читает канал и выполняет задачи последовательно."
-  [ch]
-  (async/thread
-    (loop []
-      (when-let [{:keys [task-fn result]} (async/<!! ch)]
-        (try
-          (deliver result (task-fn))
-          (catch Exception e
-            (log/error e "Ошибка выполнения задачи в очереди документа")
-            (deliver result e)))
-        (recur)))))
+(defn- setting [dynamic-value config-key]
+  (or dynamic-value (get @queue-config config-key)))
 
-(defn- get-or-create-queue
-  "Атомарно возвращает канал для document-id или создаёт новый."
-  [document-id]
-  (let [ch (async/chan 100)
-        [_ new-map] (swap-vals! queues
-                                (fn [m]
-                                  (if (contains? m document-id)
-                                    m
-                                    (assoc m document-id ch))))
-        winner (get new-map document-id)]
-    (when (identical? ch winner)
-      (start-worker! winner))
-    winner))
+(defn- deliver-error! [tasks error]
+  (doseq [{:keys [result]} tasks]
+    (deliver result error)))
 
-;; ============================================================
-;; Внутренний уровень: группировка
-;; ============================================================
+(defn- get-document-queue! [document-id capacity]
+  (or (get @queues document-id)
+      (locking state-lock
+        (or (get @queues document-id)
+            (let [executor (ThreadPoolExecutor.
+                            (int 1) (int 1) (long 60) TimeUnit/SECONDS
+                            (LinkedBlockingQueue. (int capacity))
+                            (reify java.util.concurrent.ThreadFactory
+                              (newThread [_ runnable]
+                                (doto (Thread. runnable (str "coeditor-document-" document-id))
+                                  (.setDaemon true))))
+                            (ThreadPoolExecutor$AbortPolicy.))]
+              (.allowCoreThreadTimeOut executor true)
+              (swap! queues assoc document-id executor)
+              executor)))))
 
-(defn- send-group-to-queue!
-  "Отправляет закрытую группу в очередь документа.
-   tasks — вектор {:task-fn :result}, group-task-fn — функция,
-   принимающая вектор tasks и возвращающая вектор результатов."
-  [document-id group-task-fn tasks]
-  (let [ch (get-or-create-queue document-id)
-        group-promise (promise)
-        task-fn (fn []
-                  (try
-                    (let [results (group-task-fn tasks)]
-                      ;; results — вектор, по одному на каждый task
-                      (when-not (= (count results) (count tasks))
-                        (log/warn "Количество результатов не совпадает с количеством задач"
-                                  {:results (count results) :tasks (count tasks)}))
-                      (doseq [[{:keys [result]} res] (map vector tasks results)]
-                        (deliver result res))
-                      nil)
-                    (catch Exception e
-                      (log/error e "Ошибка выполнения группы")
-                      (doseq [{:keys [result]} tasks]
-                        (deliver result e))
-                      nil)))]
-    (async/put! ch {:task-fn task-fn :result group-promise})
-    group-promise))
+(defn- enqueue-group! [document-id tasks]
+  (try
+    (let [queue-capacity (:queue-capacity (first tasks))
+          executor (get-document-queue! document-id queue-capacity)
+          group-task-fn (:group-task-fn (first tasks))
+          run-group (reify Runnable
+                      (run [_]
+                        (try
+                          (let [results (group-task-fn tasks)]
+                            (if (= (count results) (count tasks))
+                              (doseq [[task result] (map vector tasks results)]
+                                (deliver (:result task) result))
+                              (deliver-error! tasks
+                                              (ex-info "Количество результатов группы не совпадает с количеством запросов"
+                                                       {:tasks (count tasks)
+                                                        :results (count results)}))))
+                          (catch Throwable e
+                            (log/error e "Ошибка обработки группы" {:document-id document-id})
+                            (deliver-error! tasks e)))))]
+      (.execute ^ThreadPoolExecutor executor run-group)
+      true)
+    (catch RejectedExecutionException e
+      (deliver-error! tasks
+                      (ex-info "document_queue_full"
+                               {:error-code :queue_full
+                                :document_id document-id
+                                :message "Очередь документа переполнена"}
+                               e))
+      false)
+    (catch Throwable e
+      (deliver-error! tasks e)
+      false)))
 
-(defn- close-group!
-  "Закрывает группу: атомарно удаляет из groups и отправляет в очередь.
-   Возвращает true, если группа была закрыта этим вызовом."
-  [document-id base-version group-task-fn]
-  (let [key [document-id base-version]
-        [old _] (swap-vals! groups dissoc key)]
-    (when-let [{:keys [tasks timer]} (get old key)]
-      (when timer (.cancel ^ScheduledFuture timer false))
-      (when (seq tasks)
-        (send-group-to-queue! document-id group-task-fn tasks)
-        (log/debug "Группа закрыта:" key "размер:" (count tasks)))
+(defn- close-group-locked! [key group-id]
+  (when-let [group (get @groups key)]
+    (when (= group-id (:group-id group))
+      (swap! groups dissoc key)
+      (when-let [^ScheduledFuture timer (:timer group)]
+        (.cancel timer false))
+      (when (seq (:tasks group))
+      (log/info "QUEUE CLOSE"
+                {:key key
+                 :group-id group-id
+                 :group-size (count (:tasks group))})
+        (enqueue-group! (first key) (:tasks group))
+        (log/debug "Группа закрыта" {:key key :size (count (:tasks group))}))
       true)))
 
-(defn- schedule-close!
-  [document-id base-version group-task-fn]
+(defn- schedule-close! [key group-id delay-ms]
   (.schedule scheduler-executor
-             ^Runnable (fn []
-                         (try
-                           (close-group! document-id base-version group-task-fn)
-                           (catch Exception e
-                             (log/error e "Ошибка при закрытии группы по таймауту"))))
-             (long *max-wait-ms*)
+             (reify Runnable
+               (run [_]
+                 (locking state-lock
+                   (try
+                     (close-group-locked! key group-id)
+                     (catch Throwable e
+                       (log/error e "Ошибка закрытия группы" {:key key}))))))
+             (long delay-ms)
              TimeUnit/MILLISECONDS))
 
-(defn- add-to-group!
-  [document-id base-version task group-task-fn]
-  (let [key [document-id base-version]
-        [old new-map] (swap-vals! groups
-                                  (fn [m]
-                                    (let [g (get m key)
-                                          tasks (conj (:tasks g []) task)]
-                                      (if (>= (count tasks) *max-batch-size*)
-                                        (dissoc m key)  ; закроем по лимиту
-                                        (assoc m key (assoc g :tasks tasks))))))
-        group (get new-map key)]
-    (if group
-      ;; Группа ещё открыта — ставим таймер, если его нет
-      (when-not (:timer group)
-        (let [timer (schedule-close! document-id base-version group-task-fn)]
-          (swap! groups
-                 (fn [m]
-                   (if-let [g (get m key)]
-                     (assoc m key (assoc g :timer timer))
-                     m)))))
-      ;; Группа закрыта по лимиту — забираем ВСЕ задачи из old
-      (let [old-group (get old key)
-            old-tasks (:tasks old-group [])
-            all-tasks (conj old-tasks task)]  ; добавляем текущую задачу
-        (when (seq all-tasks)
-          (send-group-to-queue! document-id group-task-fn all-tasks))))))
-
-;; ============================================================
-;; Публичный API
-;; ============================================================
+(defn- add-to-group! [document-id base-version task]
+  (let [key [document-id base-version]]
+    (locking state-lock
+      (let [group (get @groups key)
+            tasks (conj (vec (:tasks group)) task)
+            max-size (setting *max-batch-size* :max-batches-per-group)]
+        (log/info "QUEUE ADD"
+                  {:key key
+                   :group-exists? (boolean group)
+                   :group-size (count (:tasks group))
+                   :max-size max-size})
+        (if group
+          (if (>= (count tasks) max-size)
+            (do
+              (swap! groups dissoc key)
+              (when-let [^ScheduledFuture timer (:timer group)]
+                (.cancel timer false))
+              (enqueue-group! document-id tasks)
+              (log/debug "Группа закрыта по лимиту" {:key key :size (count tasks)}))
+            (swap! groups assoc key (assoc group :tasks tasks)))
+          (let [group-id (str (java.util.UUID/randomUUID))
+                delay-ms (setting *max-wait-ms* :collection-timeout-ms)
+                ;; Сначала регистрируем группу, затем таймер. Callback синхронизируется
+                ;; на state-lock и не может закрыть другую группу с тем же ключом.
+                initial {:group-id group-id :tasks tasks :timer nil}]
+                (log/info "QUEUE CREATE"
+                          {:key key
+                           :group-id group-id
+                           :delay-ms delay-ms})
+            (swap! groups assoc key initial)
+            (let [timer (schedule-close! key group-id delay-ms)]
+              (swap! groups
+                     (fn [m]
+                       (if (= group-id (get-in m [key :group-id]))
+                         (assoc-in m [key :timer] timer)
+                         m))))))))))
 
 (defn submit-to-queue!
-  [document-id base-version task-fn group-task-fn request]
-  (let [result (promise)
-         task {:task-fn task-fn :result result :request request}]
-     (add-to-group! document-id base-version task group-task-fn)
-     result))
+  "Принимает запрос и возвращает promise с индивидуальным результатом.
+   Поддерживает прежний четырёхаргументный API и расширенный API с request.
+   group-task-fn вызывается один раз для всей группы и возвращает
+   вектор результатов в порядке поступления запросов."
+  ([document-id base-version task-fn group-task-fn]
+   (submit-to-queue! document-id base-version task-fn group-task-fn {}))
+  ([document-id base-version task-fn group-task-fn request]
+   (let [result (promise)
+         task {:task-fn task-fn
+               :group-task-fn group-task-fn
+               :queue-capacity (setting *max-queue-size* :max-queued-groups-per-document)
+               :result result
+               :request request}]
+     (try
+       (add-to-group! document-id base-version task)
+       (catch Throwable e
+         (deliver result e)))
+     result)))
+
+(defn shutdown!
+  "Останавливает таймеры и очереди (для завершения приложения и тестов)."
+  []
+  (locking state-lock
+    (doseq [[_ group] @groups]
+      (when-let [^ScheduledFuture timer (:timer group)]
+        (.cancel timer false)))
+    (reset! groups {})
+    (doseq [[_ executor] @queues]
+      (.shutdownNow ^ThreadPoolExecutor executor))
+    (reset! queues {})))

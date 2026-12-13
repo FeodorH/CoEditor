@@ -30,13 +30,14 @@
     (log/info "Запуск CoEditor Server...")
     (let [ds (db/start! cfg)]
       (db/run-migrations! cfg)
+      (scheduler/configure! cfg)
       (let [worker-conn (safe-connect (get-in cfg [:worker :host])
                                       (get-in cfg [:worker :port])
                                       (get-in cfg [:worker :timeout-ms] 15000)
                                       "Prolog Worker")]
         (router/init! {:ds ds
                        :worker-conn worker-conn
-                       :submit-fn scheduler/submit-to-queue!})
+                       :queue-submit-fn scheduler/submit-to-queue!})
         (ws/start! (get-in cfg [:server :port]))
         (log/info "Сервер готов. WebSocket слушает порт" (get-in cfg [:server :port]))
         @(promise)))))

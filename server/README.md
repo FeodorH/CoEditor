@@ -259,5 +259,42 @@ netstat -ano | findstr :5050
 Из каталога `server` выполните:
 
 ```bash
-clojure -M:test -e "(require 'ndjson-test 'worker-test 'text-test 'scheduler-test) (clojure.test/run-tests 'ndjson-test 'worker-test 'text-test 'scheduler-test)"
+clojure -M:test -e "(require 'ndjson-test 'worker-test 'text-test 'scheduler-test 'submit-idempotency-test) (clojure.test/run-tests 'ndjson-test 'worker-test 'text-test 'scheduler-test 'submit-idempotency-test)"
 ```
+
+Интеграционные тесты `submit-test` дополнительно требуют доступную PostgreSQL с настройками
+из `tests/submit_test.clj`:
+
+```bash
+clojure -M:test -e "(require 'submit-test) (clojure.test/run-tests 'submit-test)"
+```
+
+## Очередь группировки изменений
+
+`document.submit_changes` проходит через `coeditor.service.submit` и внутреннюю очередь
+`coeditor.service.scheduler`. Очередь группирует запросы по паре
+`[document_id, base_version]`, после чего передаёт закрытую группу в последовательный
+исполнитель соответствующего документа. Разные документы обрабатываются параллельно.
+
+Настройки находятся в `resources/config.edn`:
+
+```clojure
+:operation-queue {:collection-timeout-ms 500
+                  :max-batches-per-group 10
+                  :max-queued-groups-per-document 1000}
+```
+
+Переменные окружения для переопределения:
+
+- `COEDITOR_QUEUE_TIMEOUT_MS`
+- `COEDITOR_QUEUE_MAX_BATCHES`
+- `COEDITOR_QUEUE_CAPACITY`
+
+Одна группа вызывает Prolog один раз и сохраняется одной транзакцией с одним увеличением
+версии документа. Клиентский WebSocket JSON-контракт и TCP/NDJSON-контракт Prolog Worker
+не меняются. Повторные запросы с тем же `batch_id` в пределах работающего экземпляра
+сервера используют один результат; после сохранения результат читается из таблицы `batches`.
+
+Очередь находится в памяти процесса. При аварийном завершении сервера незавершённые
+запросы не восстанавливаются из БД; клиенту следует повторить отправку после переподключения
+с тем же `batch_id`.

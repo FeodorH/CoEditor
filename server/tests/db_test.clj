@@ -34,11 +34,11 @@
 (deftest batch-idempotency-test
   (let [doc (docs/create! (db/datasource) "Batch Test")
         batch-id "batch-test-1"]
-    (db/with-tx
-      (batches/insert! (db/datasource) {:id batch-id
-                                        :document_id (:id doc)
-                                        :request_hash "hash1"
-                                        :result_json {:ok true}}))
+    (db/with-tx [tx]
+      (batches/insert! tx {:id batch-id
+                           :document_id (:id doc)
+                           :request_hash "hash1"
+                           :result_json {:ok true}}))
     (let [b (batches/get-by-id (db/datasource) batch-id)]
       (is (= batch-id (:id b))))
     (docs/delete! (db/datasource) (:id doc))))

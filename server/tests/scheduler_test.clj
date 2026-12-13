@@ -1,16 +1,12 @@
 (ns scheduler-test
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
-            [clojure.core.async :as async]
             [coeditor.service.scheduler :as sched]))
 
 (defn reset-scheduler-fixture [f]
-  (reset! sched/queues {})
+  (sched/shutdown!)
   (reset! sched/groups {})
   (f)
-  ;; Закрываем все каналы, чтобы воркеры завершились
-  (doseq [[_ ch] @sched/queues]
-    (async/close! ch))
-  (reset! sched/queues {}))
+  (sched/shutdown!))
 
 (use-fixtures :each reset-scheduler-fixture)
 
@@ -79,3 +75,45 @@
       (is (instance? clojure.lang.ExceptionInfo @p1))
       (is (instance? clojure.lang.ExceptionInfo @p2))
       (is (= "boom" (.getMessage @p1))))))
+(deftest same-document-groups-are-serialized-test
+  (testing "Закрытые группы одного документа обрабатываются последовательно"
+    (binding [sched/*max-wait-ms* 100]
+      (let [started (promise)
+            release (promise)
+            p1 (sched/submit-to-queue!
+                77 5 (fn [] :unused)
+                (fn [_tasks]
+                  (deliver started true)
+                  @release
+                  [:v5])
+                {:base_version 5})]
+        (is (= true (deref started 2000 :timeout)))
+        (let [p2 (sched/submit-to-queue!
+                  77 6 (fn [] :unused)
+                  (fn [_tasks] [:v6])
+                  {:base_version 6})]
+          (is (= :pending (deref p2 20 :pending)))
+          (deliver release true)
+          (is (= :v5 (deref p1 2000 :timeout)))
+          (is (= :v6 (deref p2 2000 :timeout))))))))
+
+(deftest queue-overflow-returns-error-test
+  (testing "Переполнение очереди возвращает ошибку, а не оставляет promise незавершённым"
+    (binding [sched/*max-wait-ms* 10
+              sched/*max-queue-size* 1]
+      (let [started (promise)
+            release (promise)
+            group-fn (fn [_tasks]
+                       (deliver started true)
+                       @release
+                       [:done])
+            p1 (sched/submit-to-queue! 88 1 (fn [] nil) group-fn {})]
+        (is (= true (deref started 2000 :timeout)))
+        ;; Первая группа уже выполняется, вторая занимает единственное место очереди.
+        (let [p2 (sched/submit-to-queue! 88 2 (fn [] nil) (fn [_] [:queued]) {})]
+          (Thread/sleep 100)
+          (let [p3 (sched/submit-to-queue! 88 3 (fn [] nil) (fn [_] [:overflow]) {})]
+            (is (instance? Throwable (deref p3 2000 :timeout)))
+            (deliver release true)
+            (is (= :done (deref p1 2000 :timeout)))
+            (is (= :queued (deref p2 2000 :timeout)))))))))
