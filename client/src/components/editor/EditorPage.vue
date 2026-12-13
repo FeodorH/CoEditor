@@ -1,4 +1,3 @@
-
 <script setup>
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -19,7 +18,6 @@ const route = useRoute()
 const router = useRouter()
 const editorStore = useEditorStore()
 
-// Данные текущего документа
 const document = computed(() => editorStore.document)
 const content = computed({
   get: () => editorStore.content,
@@ -27,30 +25,63 @@ const content = computed({
 })
 
 const isDirty = computed(() => editorStore.isDirty)
-
 const participants = computed(() => editorStore.participants)
 const conflicts = computed(() => editorStore.conflicts)
+const loading = computed(() => editorStore.loading)
+const submitting = computed(() => editorStore.submitting)   // ← новое
+const submitError = computed(() => editorStore.error)
 
-// Загрузка документа
-onMounted(() => {
-  editorStore.openDocument(Number(route.params.id))
-})
-
-// Очистка при уходе со страницы
-onUnmounted(() => {
-  editorStore.clearDocument()
-})
-
-const goBack = () => {
-  router.push('/documents')
+function participantLabel(p) {
+  return (
+    p?.name || p?.username || p?.user_name || p?.login ||
+    `Пользователь ${p?.user_id ?? p?.id ?? ''}`.trim()
+  )
+}
+function participantInitial(p) {
+  const label = participantLabel(p)
+  return (label.charAt(0) || '?').toUpperCase()
+}
+function conflictTitle(c) {
+  return c?.description || c?.summary || `Конфликт #${c?.id ?? '?'}`
 }
 
-// Временная имитация отправки изменений
-const submitChanges = () => {
-  if (!isDirty.value) return
+onMounted(async () => {
+  const id = Number(route.params.id)
+  await editorStore.openDocument(id)
+  if (editorStore.document) editorStore.loadConflicts()
+})
 
-  editorStore.originalContent = editorStore.content
-  editorStore.document.version++
+onUnmounted(() => {
+  editorStore.closeDocument()
+})
+
+const goBack = () => router.push('/documents')
+
+function createBatchId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
+  return `batch-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+const submitChanges = async () => {
+  console.log('[submitChanges] click', {
+    isDirty: isDirty.value,
+    submitting: submitting.value,
+    contentLen: editorStore.content.length,
+    originalLen: editorStore.originalContent.length,
+    version: editorStore.document?.version,
+  })
+
+  if (!isDirty.value || submitting.value) return
+
+  try {
+    await editorStore.submitChanges({
+      batchId: createBatchId(),
+      // ⚠️ формат операций должен совпадать с тем, что ждёт бэкенд
+      operations: [{ type: 'replace_content', content: editorStore.content }],
+    })
+  } catch {
+    // ошибка уже в editorStore.error — покажем баннер
+  }
 }
 </script>
 
@@ -94,9 +125,10 @@ const submitChanges = () => {
             <div>
               <div class="flex align-items-center gap-2">
                 <InputText
-                  v-model="document.title"
+                  :model-value="document.title"
                   class="font-semibold"
-                  aria-label="Название документа"
+                  @update:model-value="(v) => (document.title = v)"
+                  @blur="editorStore.renameDocument(document.title)"
                 />
 
                 <Tag
@@ -123,12 +155,22 @@ const submitChanges = () => {
             <Button
               label="Отправить изменения"
               icon="pi pi-send"
-              :disabled="!isDirty"
+              :disabled="!isDirty || submitting"
+              :loading="submitting"
               @click="submitChanges"
             />
           </div>
         </template>
       </Toolbar>
+
+      <div
+        v-if="submitError"
+        class="surface-card p-3 mb-3 border-round border-left-3"
+        style="border-left-color: var(--red-500)"
+      >
+        <i class="pi pi-exclamation-triangle text-red-500 mr-2" />
+        <span>{{ submitError }}</span>
+      </div>
 
       <!-- Основная область -->
       <div class="grid">
@@ -189,15 +231,14 @@ const submitChanges = () => {
               >
                 <div
                   v-for="participant in participants"
-                  :key="participant.id"
+                  :key="participant.id ?? participant.user_id"
                   class="flex align-items-center gap-2"
                 >
                   <Avatar
-                    :label="participant.name.charAt(0)"
+                    :label="participantInitial(participant)"
                     shape="circle"
                   />
-
-                  <span>{{ participant.name }}</span>
+                  <span>{{ participantLabel(participant) }}</span>
                 </div>
               </div>
 
@@ -233,10 +274,10 @@ const submitChanges = () => {
                   </div>
 
                   <span class="text-color-secondary text-sm">
-                    {{ conflict.description }}
+                    {{ conflictTitle(conflict) }}
                   </span>
 
-                  <small>
+                  <small v-if="conflict.variants != null">
                     Вариантов: {{ conflict.variants }}
                   </small>
 

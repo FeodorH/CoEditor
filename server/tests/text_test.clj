@@ -85,3 +85,42 @@
                                    {:independent_operation_ids ["op-001"]
                                     :conflicts [{:position 6 :original_text "world" :variants []}]}
                                    {}))))
+
+(deftest independent-operations-preserve-original-positions
+  (let [result
+        (t/build-final-text
+         "abcdefghij"
+         [{:operation_id "a" :type "insert"
+           :position 0 :delete_length 0 :insert_text "XX"}
+          {:operation_id "b" :type "insert"
+           :position 8 :delete_length 0 :insert_text "YY"}]
+         {:independent_operation_ids ["a" "b"]
+          :conflicts []}
+         {})]
+    (is (= "XXabcdefghYYij" (:content result)))))
+
+(deftest conflict-position-shifts-after-insert
+  (is (= 23
+         (t/shift-position
+          8
+          [{:position 0 :delete_length 0 :insert_text "123456789012345"}]))))
+
+(deftest conflict-position-shifts-after-multiple-inserts
+  (is (= 30
+         (t/shift-position
+          23
+          [{:position 8 :delete_length 0 :insert_text "1234567"}]))))
+
+(deftest build-final-text-returns-adjusted-conflict-position
+  (let [result
+        (t/build-final-text
+         "abcdefghij"
+         [{:operation_id "a" :type "insert"
+           :position 0 :delete_length 0 :insert_text "XX"}]
+         {:independent_operation_ids ["a"]
+          :conflicts [{:position 5
+                       :original_text ""
+                       :operation_ids ["x" "y"]
+                       :variants []}]}
+         {})]
+    (is (= 7 (get-in result [:conflicts 0 :position])))))

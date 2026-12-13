@@ -1,5 +1,5 @@
-
 import { defineStore } from 'pinia'
+import { api } from  '../services/api'
 
 export const useDocumentsStore = defineStore('documents', {
   state: () => ({
@@ -14,30 +14,7 @@ export const useDocumentsStore = defineStore('documents', {
       this.error = null
 
       try {
-        // TODO данные. Позже здесь будет document.list через WebSocket.
-        this.documents = [
-          {
-            id: 15,
-            title: 'Курсовой проект',
-            version: 7,
-            updatedAt: 'Сегодня, 14:20',
-            conflicts: 2,
-          },
-          {
-            id: 16,
-            title: 'Техническая документация',
-            version: 3,
-            updatedAt: 'Вчера, 18:45',
-            conflicts: 0,
-          },
-          {
-            id: 17,
-            title: 'План разработки',
-            version: 2,
-            updatedAt: '01.12.2026, 12:30',
-            conflicts: 0,
-          },
-        ]
+        this.documents = await api.listDocuments()
       } catch (error) {
         this.error = error.message
       } finally {
@@ -45,30 +22,47 @@ export const useDocumentsStore = defineStore('documents', {
       }
     },
 
-    createDocument(title) {
-      const document = {
-        id: Date.now(),
-        title: title.trim(),
-        version: 1,
-        updatedAt: 'Только что',
-        conflicts: 0,
-      }
+    async createDocument(title) {
+      this.error = null
 
-      this.documents.unshift(document)
-
-      return document
-    },
-
-    renameDocument(id, title) {
-      const document = this.documents.find(doc => doc.id === id)
-
-      if (document) {
-        document.title = title.trim()
+      try {
+        const document = await api.createDocument(title.trim())
+        this.documents.unshift(document)
+        return document
+      } catch (error) {
+        this.error = error.message
+        throw error
       }
     },
 
-    deleteDocument(id) {
-      this.documents = this.documents.filter(doc => doc.id !== id)
+    async renameDocument(id, title) {
+      this.error = null
+
+      try {
+        const updated = await api.renameDocument(id, title.trim())
+
+        const index = this.documents.findIndex(doc => doc.id === id)
+        if (index !== -1) {
+          this.documents[index] = { ...this.documents[index], ...updated }
+        }
+
+        return updated
+      } catch (error) {
+        this.error = error.message
+        throw error
+      }
+    },
+
+    async deleteDocument(id) {
+      this.error = null
+
+      try {
+        await api.deleteDocument(id)
+        this.documents = this.documents.filter(doc => doc.id !== id)
+      } catch (error) {
+        this.error = error.message
+        throw error
+      }
     },
   },
 })

@@ -75,67 +75,74 @@
 ;; ============================================================
 
 (defn- apply-independent-operations
-  "Применяет независимые операции к тексту.
-   Возвращает {:text <новый текст> :shifts [{:position, :delta}]}."
+  "Применяет независимые операции справа налево,
+   чтобы позиции оставались относительно исходного текста."
   [text operations independent-ids]
   (let [op-by-id (into {} (map (juxt :operation_id identity) operations))
         indep-ops (->> independent-ids
                        (map op-by-id)
                        (remove nil?)
-                       (sort-by :position))]
-    (loop [t text
-           ops indep-ops
-           shifts []]
-      (if (empty? ops)
-        {:text t :shifts shifts}
-        (let [op (first ops)
-              delta (- (length-cp (or (:insert_text op) ""))
-                       (:delete_length op 0))
-              new-t (apply-operation t op)]
-          (recur new-t
-                 (rest ops)
-                 (conj shifts {:position (:position op) :delta delta})))))))
+                       (sort-by :position >))]
+    {:text (reduce apply-operation text indep-ops)
+     :operations indep-ops}))
 
-(defn- recalc-conflict-pos
-  "Пересчитывает позицию конфликта с учётом сдвигов от независимых операций"
-  [conflict-pos shifts]
-  (+ conflict-pos
-     (reduce (fn [acc {:keys [position delta]}]
-               (if (> conflict-pos position) (+ acc delta) acc))
-             0
-             shifts)))
+(defn shift-position
+  "Пересчитывает позицию конфликта после независимых операций.
+   Все позиции операций относятся к одному исходному тексту."
+  [conflict-position operations]
+  (+ conflict-position
+     (reduce
+      +
+      0
+      (for [{:keys [position delete_length insert_text]} operations
+            :let [delete-len (or delete_length 0)
+                  operation-end (+ position delete-len)]
+            :when (<= operation-end conflict-position)]
+        (- (length-cp (or insert_text "")) delete-len)))))
 
 (defn build-final-text
-  [text operations worker resolutions]
-  (validate-resolutions! resolutions)
-  (check-no-overlap! operations (:independent_operation_ids worker) (:conflicts worker))
-  (let [{indep-text :text shifts :shifts}
-        (apply-independent-operations text operations (:independent_operation_ids worker))
-        ;; Позиции конфликтов в indep-text
-        conflicts-with-pos (map-indexed
-                            (fn [idx c]
-                              (assoc c :idx idx
-                                     :pos-in-indep (recalc-conflict-pos (:position c) shifts)))
-                            (:conflicts worker))
-        sorted (sort-by :pos-in-indep conflicts-with-pos)]
-    (loop [remaining indep-text
-           cursor 0
-           acc []
-           cs sorted]
-      (if (empty? cs)
-        {:content (str/join "" (conj acc (substring-cp remaining cursor (length-cp remaining))))
-         :conflicts []}
-        (let [{:keys [pos-in-indep original_text idx]} (first cs)
-              orig-len (length-cp original_text)
-              ;; Кусок между курсором и началом конфликта
-              between (substring-cp remaining cursor pos-in-indep)
-              replacement (if (contains? resolutions idx)
-                            (get resolutions idx)
-                            original_text)]
-          (recur remaining
-                 (+ pos-in-indep orig-len)
-                 (conj acc between replacement)
-                 (rest cs)))))))
+                   [text operations worker resolutions]
+                   (validate-resolutions! resolutions)
+                   (check-no-overlap! operations
+                                      (:independent_operation_ids worker)
+                                      (:conflicts worker))
+                   (let [{indep-text :text indep-ops :operations}
+                         (apply-independent-operations
+                          text operations (:independent_operation_ids worker))
+                         conflicts-with-pos
+                         (map-indexed
+                          (fn [idx c]
+                            (assoc c
+                                   :idx idx
+                                   :pos-in-indep
+                                   (shift-position (:position c) indep-ops)))
+                          (:conflicts worker))
+                         sorted (sort-by :pos-in-indep conflicts-with-pos)]
+                     (loop [remaining indep-text
+                            cursor 0
+                            acc []
+                            cs sorted]
+                       (if (empty? cs)
+                         {:content
+                          (str/join "" (conj acc
+                                             (substring-cp remaining cursor
+                                                           (length-cp remaining))))
+                          :conflicts
+                          (mapv (fn [c]
+                                  (-> c
+                                      (dissoc :idx :pos-in-indep)
+                                      (assoc :position (:pos-in-indep c))))
+                                sorted)}
+                         (let [{:keys [pos-in-indep original_text idx]} (first cs)
+                               orig-len (length-cp original_text)
+                               between (substring-cp remaining cursor pos-in-indep)
+                               replacement (if (contains? resolutions idx)
+                                             (get resolutions idx)
+                                             original_text)]
+                           (recur remaining
+                                  (+ pos-in-indep orig-len)
+                                  (conj acc between replacement)
+                                  (rest cs)))))))
 
 (defn replace-fragment
   "Заменяет фрагмент текста в позиции [position, position+length) на replacement.

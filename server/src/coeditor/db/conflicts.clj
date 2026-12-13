@@ -61,3 +61,12 @@
                        SET status = ?, resolved_text = ?, resolved_by = ?, resolved_at = now()
                        WHERE id = ?"
                       status resolved-text resolved-by conflict-id]))
+
+(defn update-position!
+  "Обновляет позицию неразрешённого конфликта."
+  [tx conflict-id new-position]
+  (jdbc/execute-one! tx
+                     ["UPDATE conflicts
+                       SET position = ?
+                       WHERE id = ? AND status = 'unresolved'"
+                      new-position conflict-id]))

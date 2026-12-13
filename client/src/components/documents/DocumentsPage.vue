@@ -1,4 +1,3 @@
-
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
@@ -6,31 +5,35 @@ import { useRouter } from 'vue-router'
 import Toolbar from 'primevue/toolbar'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
+import IconField from 'primevue/iconfield'
+import InputIcon from 'primevue/inputicon'
 import Card from 'primevue/card'
 import Tag from 'primevue/tag'
 import Dialog from 'primevue/dialog'
+
 import { useDocumentsStore } from '../../stores/documentsStore'
 
 const router = useRouter()
-
 const docStore = useDocumentsStore()
-const documents = computed(()=>docStore.documents)
 
-onMounted(()=>{
+const documents = computed(() => docStore.documents)
+const loading = computed(() => docStore.loading)
+
+onMounted(() => {
   docStore.loadDocuments()
 })
 
 const search = ref('')
 const createDialogVisible = ref(false)
 const newDocumentTitle = ref('')
+const creating = ref(false)
 
 const filteredDocuments = computed(() => {
   const query = search.value.trim().toLowerCase()
-
   if (!query) return documents.value
 
-  return documents.value.filter(document =>
-    document.title.toLowerCase().includes(query)
+  return documents.value.filter((document) =>
+    (document.title || '').toLowerCase().includes(query)
   )
 })
 
@@ -38,26 +41,22 @@ const openDocument = (id) => {
   router.push(`/documents/${id}`)
 }
 
-// Временная имитация создания документа
-const createDocument = () => {
+const createDocument = async () => {
   const title = newDocumentTitle.value.trim()
+  if (!title || creating.value) return
 
-  if (!title) return
+  creating.value = true
+  try {
+    const created = await docStore.createDocument(title)
+    createDialogVisible.value = false
+    newDocumentTitle.value = ''
 
-  const id = Date.now()
-
-  documents.value.unshift({
-    id,
-    title,
-    version: 1,
-    updatedAt: 'Только что',
-    conflicts: 0,
-  })
-
-  createDialogVisible.value = false
-  newDocumentTitle.value = ''
-
-  openDocument(id)
+    if (created?.id != null) openDocument(created.id)
+  } catch {
+    // ошибка уже лежит в docStore.error
+  } finally {
+    creating.value = false
+  }
 }
 </script>
 
@@ -226,7 +225,8 @@ const createDocument = () => {
         <Button
           label="Создать"
           icon="pi pi-plus"
-          :disabled="!newDocumentTitle.trim()"
+          :loading="creating"
+          :disabled="!newDocumentTitle.trim() || creating"
           @click="createDocument"
         />
       </template>
