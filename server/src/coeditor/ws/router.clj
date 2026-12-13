@@ -52,17 +52,19 @@
           (ok-response request_id {}))
 
       "document.submit_changes"
-      (let [result (svc-submit/submit-changes! submit-fn @ctx
-                                               (assoc payload :user_id user-id))]
-        ;; Рассылка событий после сохранения. :content берём из result.
-        (events/document-updated (:document_id payload)
-                                 (:version result)
-                                 (:content result)
-                                 user-id)
-        (when (seq (:created_conflict_ids result))
-          (let [confs (svc-conflicts/list-conflicts ds (:document_id payload) nil)]
-            (events/conflict-created (:document_id payload) confs)))
-        (ok-response request_id result))
+      (let [r @(svc-submit/submit-changes! submit-fn @ctx
+                                           (assoc payload :user_id user-id))]
+        (if (instance? Exception r)
+          (throw r)
+          (let [result r]
+            (events/document-updated (:document_id payload)
+                                     (:version result)
+                                     (:content result)
+                                     user-id)
+            (when (seq (:created_conflict_ids result))
+              (let [confs (svc-conflicts/list-conflicts ds (:document_id payload) nil)]
+                (events/conflict-created (:document_id payload) confs)))
+            (ok-response request_id result))))
 
       "conflict.list"
       (let [confs (svc-conflicts/list-conflicts ds (:document_id payload) (:status payload))]

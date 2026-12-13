@@ -130,6 +130,24 @@ $deleteMsg = @{ type = "document.delete"; request_id = "req-6"; payload = @{ doc
 Send-WsMessage -Ws $ws -Ct $ct -Json $deleteMsg
 $deleteResp = Receive-WsResponse -Ws $ws -Ct $ct -ExpectedRequestId "req-6"
 
+# --- document.submit_changes ---
+Write-Host "`n=== document.submit_changes ===" -ForegroundColor Magenta
+$submitMsg = @{
+    type = "document.submit_changes"
+    request_id = "req-7"
+    payload = @{
+        document_id = $docId
+        batch_id = "batch-1"
+        base_version = 1
+        operations = @(
+            @{ operation_id = "op-001"; type = "insert"; position = 0
+               delete_length = 0; insert_text = "Hello " }
+        )
+    }
+} | ConvertTo-Json -Compress
+Send-WsMessage -Ws $ws -Ct $ct -Json $submitMsg
+$submitResp = Receive-WsResponse -Ws $ws -Ct $ct -ExpectedRequestId "req-7"
+
 # --- Сводка ---
 $checks = @(
     @{ Name = "connection.established"; Ok = ($null -ne $est) },
@@ -138,7 +156,8 @@ $checks = @(
     @{ Name = "document.open";         Ok = ($(Parse-Json $openResp).status -eq "ok") },
     @{ Name = "document.rename";       Ok = ($(Parse-Json $renameResp).status -eq "ok") },
     @{ Name = "document.close";        Ok = ($(Parse-Json $closeResp).status -eq "ok") },
-    @{ Name = "document.delete";       Ok = ($(Parse-Json $deleteResp).status -eq "ok") }
+    @{ Name = "document.delete";       Ok = ($(Parse-Json $deleteResp).status -eq "ok") },
+    @{ Name = "document.submit_changes"; Ok = ($(Parse-Json $submitResp).status -eq "ok") }
 )
 
 $passed = @($checks | Where-Object { $_.Ok })
