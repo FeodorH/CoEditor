@@ -11,13 +11,8 @@
 (defn- handle-message [channel connection-id raw]
   (try
     (let [message (json/parse-string raw true)
-            _ (log/info "WS IN:" connection-id
-                        (select-keys message [:type :request_id]))
-            response (router/dispatch connection-id message)]
-        (when response
-          (log/info "WS OUT:" connection-id
-                    (select-keys response [:type :request_id :status]))
-          (send! channel response)))
+          response (router/dispatch connection-id message)]
+      (when response (send! channel response)))
     (catch Exception e
       (log/warn e "Ошибка разбора/обработки WebSocket сообщения" connection-id)
       (send! channel {:type "response" :request_id nil :status "error"
