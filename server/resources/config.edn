@@ -1,15 +1,3 @@
-{:server {:host "0.0.0.0"
-          :port 8081}
-
- :db     {:jdbc-url "jdbc:postgresql://localhost:5432/coeditor"
-          :user     "coeditor"
-          :password "coeditor"
-          :pool-size 10}
-
- :worker {:host "localhost"
-          :port 5050
-          :timeout-ms 15000}
-
- :operation-queue {:collection-timeout-ms 5000
-                   :max-batches-per-group 10
-                   :max-queued-groups-per-document 1000}}
+{:server {:host "0.0.0.0" :port 8081}
+ :db {:jdbc-url "jdbc:postgresql://db:5432/coeditor" :user "coeditor" :password "coeditor" :pool-size 10}
+ :persistence {:interval-ms 60000}}

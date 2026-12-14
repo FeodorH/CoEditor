@@ -1,43 +1,24 @@
 (ns coeditor.main
   (:require [coeditor.config :as config]
             [coeditor.db.core :as db]
-            [coeditor.transport.ndjson :as ndjson]
             [coeditor.ws.server :as ws]
             [coeditor.ws.router :as router]
-            [coeditor.service.scheduler :as scheduler]
+            [coeditor.service.persistence :as persistence]
             [clojure.tools.logging :as log])
   (:gen-class))
-
-(defn- safe-connect [host port timeout-ms name]
-  ;; Worker может запуститься чуть позже контейнера сервера.
-  (loop [attempt 1]
-    (let [result (try
-                   {:connection (ndjson/connect host port timeout-ms)}
-                   (catch Exception e {:error e}))]
-      (if-let [conn (:connection result)]
-        conn
-        (if (< attempt 30)
-          (do
-            (Thread/sleep 1000)
-            (recur (inc attempt)))
-          (do
-            (log/warn (:error result) (str name " недоступен после 30 попыток"))
-            nil))))))
-
-(defn -main [& _args]
-  (let [cfg (-> (config/load-config)
-                (config/validate-config!))]
-    (log/info "Запуск CoEditor Server...")
+(defn -main [& _]
+  (let [cfg (config/validate-config! (config/load-config))]
+    (log/info "Запуск CoEditor realtime server")
     (let [ds (db/start! cfg)]
       (db/run-migrations! cfg)
-      (scheduler/configure! cfg)
-      (let [worker-conn (safe-connect (get-in cfg [:worker :host])
-                                      (get-in cfg [:worker :port])
-                                      (get-in cfg [:worker :timeout-ms] 15000)
-                                      "Prolog Worker")]
-        (router/init! {:ds ds
-                       :worker-conn worker-conn
-                       :queue-submit-fn scheduler/submit-to-queue!})
-        (ws/start! (get-in cfg [:server :port]))
-        (log/info "Сервер готов. WebSocket слушает порт" (get-in cfg [:server :port]))
+      (router/init! {:ds ds})
+      (let [persistence-control (persistence/start! ds (get-in cfg [:persistence :interval-ms]))
+            stop-http (ws/start! (get-in cfg [:server :port]))]
+        (log/info "WebSocket слушает порт" (get-in cfg [:server :port]))
+        (.addShutdownHook (Runtime/getRuntime)
+          (Thread. (fn []
+                     (log/info "Остановка сервера: сохраняю изменения")
+                     (try ((:stop persistence-control)) (catch Exception e (log/error e "Ошибка финального сохранения")))
+                     (try (stop-http) (catch Exception _))
+                     (db/stop!))))
         @(promise)))))

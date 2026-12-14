@@ -1,128 +1,125 @@
 (ns coeditor.ws.router
-  (:require [coeditor.service.documents :as svc-docs]
-            [coeditor.service.conflicts :as svc-conflicts]
-            [coeditor.service.submit :as svc-submit]
+  (:require [clojure.tools.logging :as log]
+  			[coeditor.db.documents :as docs]
+            [coeditor.realtime.state :as state]
             [coeditor.ws.registry :as registry]
             [coeditor.ws.events :as events]
-            [coeditor.util.ids :as ids]
-            [clojure.tools.logging :as log]))
-
+            [clojure.string :as str]))
 (defonce ctx (atom nil))
-(defonce ^:private published-versions (atom {}))
+(defn init! [context] (reset! ctx context))
+(defn- ok [request-id payload] {:type "response" :request_id request-id :status "ok" :payload payload})
+(defn- err [request-id code message] {:type "response" :request_id request-id :status "error" :error {:code code :message message}})
+(defn- require-session! [connection-id]
+  (or (:nickname (registry/connection-info connection-id))
+      (throw (ex-info "Сначала необходимо выбрать ник" {:error-code :session_required}))))
+(defn- color-for [nickname]
+  (nth ["#64748b" "#0f766e" "#7c3aed" "#c2410c" "#0369a1" "#be123c" "#4d7c0f"]
+       (mod (hash nickname) 7)))
+(defn- participant-list [document-id]
+  (->> (state/participants document-id) (mapv #(select-keys % [:nickname :anchor :head :color]))))
+(defn- close-current! [connection-id]
+  (when-let [doc-id (registry/clear-document! connection-id)]
+    (when-let [nickname (:nickname (registry/connection-info connection-id))]
+      (state/remove-participant! doc-id nickname)
+      (events/presence! doc-id "presence.leave" {:document_id doc-id :nickname nickname}))))
+(defn- open-document! [ds connection-id nickname document-id]
+  (close-current! connection-id)
+  (let [doc (state/load-document! ds document-id)
+        participant {:nickname nickname :anchor 0 :head 0 :color (color-for nickname)}]
+    (registry/set-document! connection-id (:id doc))
+    (state/add-participant! (:id doc) nickname participant)
+    (events/presence! (:id doc) "presence.join" {:document_id (:id doc) :participant participant})
+    {:document {:id (:id doc) :title (:title doc) :content (:content doc) :version (:db-version doc)}
+     :revision (:revision doc)
+     :participants (participant-list (:id doc))}))
+(defn dispatch [connection-id message]
+  (let [{:keys [ds]} @ctx
+        request-id (:request_id message)
+        payload (or (:payload message) {})
+        type (let [v (:type message)] (if (keyword? v) (name v) v))]
+    (try
+      (case type
+        "session.join"
+        (ok request-id {:nickname (registry/join-session! connection-id (:nickname payload))})
 
-(defn- publish-group-events-once! [document-id result user-id ds]
-  (let [version (:version result)
-        publish? (locking published-versions
-                   (let [previous (get @published-versions document-id 0)]
-                     (when (> version previous)
-                       (swap! published-versions assoc document-id version)
-                       true)))]
-    (when publish?
-      (events/document-updated document-id version (:content result) user-id)
-      (when (seq (:created_conflict_ids result))
-        (let [confs (svc-conflicts/list-conflicts ds document-id nil)]
-          (events/conflict-created document-id confs))))))
+        "document.list"
+        (do (require-session! connection-id) (ok request-id {:documents (docs/list-all ds)}))
 
-(defn init! [c] (reset! ctx c))
+        "document.create"
+        (do (require-session! connection-id)
+            (let [title (str/trim (str (:title payload)))]
+              (when (empty? title) (throw (ex-info "Название документа не может быть пустым" {:error-code :invalid_title})))
+              (ok request-id {:document (docs/create! ds title)})))
 
-(defn- ok-response [request-id payload]
-  {:type "response" :request_id request-id :status "ok" :payload payload})
+        "document.open"
+        (let [nickname (require-session! connection-id)
+              result (open-document! ds connection-id nickname (:document_id payload))]
+          (ok request-id result))
 
-(defn- err-response [request-id code message]
-  {:type "response" :request_id request-id :status "error"
-   :error {:code code :message message}})
+        "document.close"
+        (do (require-session! connection-id) (close-current! connection-id) (ok request-id {}))
 
-(defn dispatch [connection-id {:keys [request_id payload] :as message}]
-  (let [{:keys [ds queue-submit-fn]} @ctx
-        type (let [value (:type message)]
-               (if (keyword? value) (name value) value))
-        user-id (get-in (registry/connection-info connection-id) [:user_id])]
-    (case type
-      "document.list"
-      (ok-response request_id {:documents (svc-docs/list-documents ds)})
+        "document.rename"
+        (do (require-session! connection-id)
+            (let [title (str/trim (str (:title payload)))
+                  _ (when (empty? title) (throw (ex-info "Название документа не может быть пустым" {:error-code :invalid_title})))
+                  updated (docs/rename! ds (state/normalize-id (:document_id payload)) title)]
+              (when-not updated (throw (ex-info "Документ не найден" {:error-code :document_not_found})))
+              (ok request-id {:document updated})))
 
-      "document.create"
-      (let [doc (svc-docs/create-document ds (:title payload))]
-        (ok-response request_id {:document doc}))
+        "document.delete"
+        (do (require-session! connection-id)
+            (let [id (state/normalize-id (:document_id payload))]
+              (doseq [cid (registry/subscribers id)]
+                (when-let [nick (:nickname (registry/connection-info cid))]
+                  (state/remove-participant! id nick))
+                (registry/clear-document! cid))
+              (docs/delete! ds id)
+              (state/remove-document! id)
+              (ok request-id {})))
 
-      "document.open"
-      (let [document-id (:document_id payload)
-            result (svc-docs/open-document ds document-id connection-id user-id)]
-        (registry/set-document! connection-id document-id)
-        (events/participant-joined document-id user-id)
-        (ok-response request_id result))
+        "document.edit"
+        (let [nickname (require-session! connection-id)
+              document-id (state/normalize-id (:document_id payload))
+              _ (when-not (= document-id (:document-id (registry/connection-info connection-id)))
+                  (throw (ex-info "Документ не открыт в этом соединении" {:error-code :document_not_open})))
+              _ (when-not (and (string? (:op_id payload)) (seq (:op_id payload)))
+                  (throw (ex-info "op_id обязателен" {:error-code :invalid_operation})))
+              result (state/apply-operation! document-id payload nickname)]
+          (when-not (:duplicate result) (events/operation! document-id result))
+          (ok request-id {:revision (:revision result) :op_id (:op_id result)}))
 
-      "document.close"
-      (let [document-id (:document_id payload)]
-        (svc-docs/close-document ds document-id connection-id)
-        (registry/set-document! connection-id nil)
-        (events/participant-left document-id user-id)
-        (ok-response request_id {}))
+        "presence.cursor"
+        (let [nickname (require-session! connection-id)
+              document-id (state/normalize-id (:document_id payload))
+              _ (when-not (= document-id (:document-id (registry/connection-info connection-id)))
+                  (throw (ex-info "Документ не открыт в этом соединении" {:error-code :document_not_open})))
+              base (long (or (:revision payload) 0))
+              _ (when-not (and (integer? (:revision payload))
+                               (integer? (:anchor payload))
+                               (integer? (:head payload))
+                               (not (neg? base)))
+                  (throw (ex-info "Некорректная ревизия или координаты курсора" {:error-code :invalid_cursor})))
+              doc (get @state/documents document-id)
+              history (filter #(> (:revision %) base) (:history doc))
+              _ (when (> base (:revision doc)) (throw (ex-info "Некорректная ревизия курсора" {:error-code :invalid_revision})))
+              anchor (reduce (fn [p op] (state/transform-cursor-position p op)) (long (or (:anchor payload) 0)) history)
+              head (reduce (fn [p op] (state/transform-cursor-position p op)) (long (or (:head payload) 0)) history)
+              max-position (.length ^String (:content doc))
+              _ (when (or (neg? anchor) (neg? head) (> anchor max-position) (> head max-position))
+                  (throw (ex-info "Координаты курсора вне документа" {:error-code :invalid_cursor})))
+              participant (merge (get-in doc [:participants nickname]) {:anchor anchor :head head})]
+          (state/add-participant! document-id nickname participant)
+          (events/cursor! document-id {:document_id document-id :nickname nickname :anchor anchor :head head :revision (:revision doc) :color (:color participant)})
+          (ok request-id {:revision (:revision doc)}))
 
-      "document.rename"
-      (let [updated (svc-docs/rename-document ds (:document_id payload) (:title payload))]
-        (ok-response request_id {:document updated}))
-
-      "document.delete"
-      (do (svc-docs/delete-document ds (:document_id payload))
-          (ok-response request_id {}))
-
-      "document.submit_changes"
-      (let [queued-result (svc-submit/submit-changes! queue-submit-fn @ctx
-                                                       (assoc payload :user_id user-id))
-            result @queued-result]
-        (when (instance? Throwable result)
-          (throw result))
-        (publish-group-events-once! (:document_id payload) result user-id ds)
-        (ok-response request_id result))
-
-      "conflict.list"
-      (let [confs (svc-conflicts/list-conflicts ds (:document_id payload) (:status payload))]
-        (ok-response request_id {:conflicts confs}))
-
-      "bot.register"
-      (if (registry/register-bot! connection-id)
-        (ok-response request_id {:registered true :role "bot"})
-        (err-response request_id "registration_failed" "Не удалось зарегистрировать Bot Agent"))
-
-      "bot.assign_conflict"
-      (let [document-id (:document_id payload)
-            conflict-id (:conflict_id payload)
-            conflict (svc-conflicts/get-unresolved-conflict ds document-id conflict-id)
-            bot-cid (registry/bot-connection)]
-        (cond
-          (nil? conflict)
-          (err-response request_id "conflict_not_found_or_resolved" "Конфликт не найден или уже разрешён")
-
-          (nil? bot-cid)
-          (err-response request_id "bot_unavailable" "Bot Agent не подключён")
-
-          (events/bot-conflict-assigned bot-cid document-id conflict)
-          (ok-response request_id {:assigned true :conflict_id conflict-id})
-
-          :else
-          (err-response request_id "bot_delivery_failed" "Не удалось передать конфликт боту")))
-
-      "conflict.resolve"
-        (let [document-id (:document_id payload)
-              conflict-id (:conflict_id payload)
-              resolution-text (:resolution_text payload)
-              resolver-type (if (registry/bot-connection? connection-id) :bot :human)
-              result (svc-conflicts/resolve-conflict! ds document-id conflict-id
-                                                      resolution-text user-id resolver-type)]
-          (when (= "resolved" (:result result))
-            ;; Сначала обновляем текст документа у всех подписчиков.
-            (events/document-updated document-id
-                                     (:version result)
-                                     (:content result)
-                                     user-id)
-        
-            ;; Затем сообщаем о разрешении конфликта.
-            (events/conflict-resolved document-id
-                                      conflict-id
-                                      (:version result)
-                                      resolution-text
-                                      user-id))
-          (ok-response request_id result))
-
-      (err-response request_id "invalid_operation" (str "Неизвестный тип команды: " type)))))
+        (err request-id "unknown_command" (str "Неизвестная команда: " type)))
+      (catch clojure.lang.ExceptionInfo e
+        (let [data (ex-data e)] (err request-id (name (or (:error-code data) :request_error)) (.getMessage e))))
+      (catch Exception e
+          (log/error e "Ошибка обработки WebSocket-команды:"
+                     type
+                     "connection:" connection-id
+                     "payload:" payload)
+          (err request-id "internal_error" "Внутренняя ошибка сервера"))
+)))
