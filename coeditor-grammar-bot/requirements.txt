@@ -1,0 +1,2 @@
+pymorphy3>=2.0.2
+pyspellchecker>=0.8.2

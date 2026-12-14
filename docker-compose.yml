@@ -1,3 +1,4 @@
+
 services:
   db:
     image: postgres:17-alpine
@@ -20,17 +21,6 @@ services:
     networks:
       - coeditor-network
 
-  worker:
-    container_name: coeditor-worker
-    build:
-      context: ./bot
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    expose:
-      - "5050"
-    networks:
-      - coeditor-network
-
   app:
     container_name: coeditor-app
     build:
@@ -39,35 +29,30 @@ services:
     restart: unless-stopped
     environment:
       COEDITOR_PORT: "8081"
-
       COEDITOR_DB_URL: jdbc:postgresql://db:5432/coeditor
       COEDITOR_DB_USER: coeditor
       COEDITOR_DB_PASSWORD: coeditor
-
-      COEDITOR_WORKER_HOST: worker
-      COEDITOR_WORKER_PORT: "5050"
-      COEDITOR_WORKER_TIMEOUT_MS: "15000"
+      COEDITOR_PERSISTENCE_INTERVAL_MS: "60000"
     ports:
       - "8081:8081"
     depends_on:
       db:
         condition: service_healthy
-      worker:
-        condition: service_started
     networks:
       - coeditor-network
 
-  bot-agent:
-    container_name: coeditor-bot-agent
+  grammar-bot:
+    container_name: coeditor-grammar-bot
     build:
-      context: ./bot/agent
+      context: ./coeditor-grammar-bot
       dockerfile: Dockerfile
     restart: unless-stopped
     environment:
-      COEDITOR_WS_URL: "ws://app:8081"
+      COEDITOR_WS_URL: ws://app:8081
+      COEDITOR_DISCOVERY_INTERVAL: "10"
+      COEDITOR_IDLE_SECONDS: "5"
     depends_on:
-      app:
-        condition: service_started
+      - app
     networks:
       - coeditor-network
 

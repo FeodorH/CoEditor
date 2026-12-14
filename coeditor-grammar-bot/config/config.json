@@ -1,0 +1,6 @@
+{
+  "ws_url": "ws://127.0.0.1:8081",
+  "discovery_interval_seconds": 10,
+  "idle_seconds": 5,
+  "request_timeout_seconds": 15
+}
