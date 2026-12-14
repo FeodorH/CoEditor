@@ -32,8 +32,10 @@
   {:type "response" :request_id request-id :status "error"
    :error {:code code :message message}})
 
-(defn dispatch [connection-id {:keys [type request_id payload]}]
+(defn dispatch [connection-id {:keys [request_id payload] :as message}]
   (let [{:keys [ds queue-submit-fn]} @ctx
+        type (let [value (:type message)]
+               (if (keyword? value) (name value) value))
         user-id (get-in (registry/connection-info connection-id) [:user_id])]
     (case type
       "document.list"
@@ -78,12 +80,36 @@
       (let [confs (svc-conflicts/list-conflicts ds (:document_id payload) (:status payload))]
         (ok-response request_id {:conflicts confs}))
 
+      "bot.register"
+      (if (registry/register-bot! connection-id)
+        (ok-response request_id {:registered true :role "bot"})
+        (err-response request_id "registration_failed" "Не удалось зарегистрировать Bot Agent"))
+
+      "bot.assign_conflict"
+      (let [document-id (:document_id payload)
+            conflict-id (:conflict_id payload)
+            conflict (svc-conflicts/get-unresolved-conflict ds document-id conflict-id)
+            bot-cid (registry/bot-connection)]
+        (cond
+          (nil? conflict)
+          (err-response request_id "conflict_not_found_or_resolved" "Конфликт не найден или уже разрешён")
+
+          (nil? bot-cid)
+          (err-response request_id "bot_unavailable" "Bot Agent не подключён")
+
+          (events/bot-conflict-assigned bot-cid document-id conflict)
+          (ok-response request_id {:assigned true :conflict_id conflict-id})
+
+          :else
+          (err-response request_id "bot_delivery_failed" "Не удалось передать конфликт боту")))
+
       "conflict.resolve"
         (let [document-id (:document_id payload)
               conflict-id (:conflict_id payload)
               resolution-text (:resolution_text payload)
+              resolver-type (if (registry/bot-connection? connection-id) :bot :human)
               result (svc-conflicts/resolve-conflict! ds document-id conflict-id
-                                                      resolution-text user-id)]
+                                                      resolution-text user-id resolver-type)]
           (when (= "resolved" (:result result))
             ;; Сначала обновляем текст документа у всех подписчиков.
             (events/document-updated document-id

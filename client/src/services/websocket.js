@@ -99,12 +99,7 @@ class WebSocketClient {
               pending.resolve(message.payload ?? {})
             } else {
               const error = new Error(message.error?.message || 'Ошибка сервера')
-              error.code =
-                    message.error?.code ||
-                    (message.error?.message === 'version_conflict' ||
-                    message.error?.message === 'Ошибка версии документа'
-                        ? 'version_conflict'
-                        : 'server_error')
+              error.code = message.error?.code || 'server_error'
               pending.reject(error)
             }
           }

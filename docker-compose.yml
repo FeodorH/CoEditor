@@ -57,6 +57,20 @@ services:
     networks:
       - coeditor-network
 
+  bot-agent:
+    container_name: coeditor-bot-agent
+    build:
+      context: ./bot/agent
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      COEDITOR_WS_URL: "ws://app:8081"
+    depends_on:
+      app:
+        condition: service_started
+    networks:
+      - coeditor-network
+
 volumes:
   pgdata:
 

@@ -11,7 +11,6 @@ import Avatar from 'primevue/avatar'
 import Card from 'primevue/card'
 import Panel from 'primevue/panel'
 import Divider from 'primevue/divider'
-import Dialog from 'primevue/dialog'
 
 import { useEditorStore } from '../../stores/editorStore.js'
 import { buildOperations } from '../utils/textDiff.js'
@@ -49,59 +48,42 @@ function conflictTitle(c) {
 }
 
 onMounted(async () => {
+  unsubscribeEvents = api.onEvent((message) => {
+    const payload = message?.payload ?? {}
+    if (String(payload.document_id) !== String(editorStore.document?.id)) return
+
+    editorStore.applyServerEvent(message)
+
+    if (message.type === 'conflict.resolved' && payload.conflict_id != null) {
+      const next = { ...botAssigned.value }
+      delete next[payload.conflict_id]
+      botAssigned.value = next
+    }
+  })
+
   await editorStore.openDocument(Number(route.params.id))
   if (editorStore.document) editorStore.loadConflicts()
 })
 
 onUnmounted(() => {
+  if (unsubscribeEvents) unsubscribeEvents()
   editorStore.closeDocument()
 })
 
 const goBack = () => router.push('/documents')
 
-const mergeDialogVisible = ref(false)
-const mergeLoading = ref(false)
-const mergeSubmitting = ref(false)
-const mergeLocalVersion = ref(null)
-const mergeServerVersion = ref(null)
-const mergeLocalText = ref('')
-const mergeServerText = ref('')
-const mergeServerBaseText = ref('')
-
-async function refreshMergeServer() {
-  if (!editorStore.document || mergeLoading.value) return
-  mergeLoading.value = true
-  try {
-    const result = await api.openDocument(editorStore.document.id)
-    const latest = result?.document ?? result
-    if (!latest || latest.content == null || latest.version == null) {
-      throw new Error('Сервер не вернул актуальный текст и версию документа')
-    }
-    mergeServerVersion.value = latest.version
-    mergeServerBaseText.value = latest.content
-    mergeServerText.value = latest.content
-  } catch (err) {
-    editorStore.error = `Не удалось получить актуальную версию: ${err.message}`
-  } finally {
-    mergeLoading.value = false
-  }
-}
-
-async function openMergeDialog() {
-  mergeLocalText.value = editorStore.content
-  mergeLocalVersion.value = editorStore.document?.version ?? null
-  mergeServerVersion.value = null
-  mergeServerText.value = ''
-  mergeServerBaseText.value = ''
-  mergeDialogVisible.value = true
-  await refreshMergeServer()
-}
-
-async function submitChanges() {
+const submitChanges = async () => {
   if (!isDirty.value || submitting.value) return
 
-  const operations = buildOperations(editorStore.originalContent, editorStore.content)
-  if (!operations.length) {
+  const operations = buildOperations(
+    editorStore.originalContent,
+    editorStore.content
+  )
+
+  console.log('[submitChanges] operations', operations)
+
+  if (operations.length === 0) {
+    // строки совпали — нечего отправлять
     editorStore.originalContent = editorStore.content
     return
   }
@@ -112,50 +94,8 @@ async function submitChanges() {
       operations,
     })
     console.log('[submitChanges] ok, version =', result.version)
-  }  catch (err) {
-    console.error('[submitChanges] fail', err.code, err.message)
-
-    if (
-      err.code === 'version_conflict' ||
-      err.message === 'version_conflict'
-    ) {
-      editorStore.error = null
-      await openMergeDialog()
-      return
-    }
-
-    throw err
-  }
-}
-
-async function submitMergedText() {
-  if (mergeSubmitting.value || mergeLoading.value || mergeServerVersion.value == null) return
-  const operations = buildOperations(mergeServerBaseText.value, mergeServerText.value)
-  if (!operations.length) {
-    // Серверный текст уже совпадает с выбранным результатом.
-    editorStore.document.version = mergeServerVersion.value
-    editorStore.originalContent = mergeServerBaseText.value
-    editorStore.content = mergeServerText.value
-    mergeDialogVisible.value = false
-    return
-  }
-
-  mergeSubmitting.value = true
-  try {
-    await editorStore.submitChanges({
-      batchId: crypto.randomUUID(),
-      baseVersion: mergeServerVersion.value,
-      operations,
-    })
-    mergeDialogVisible.value = false
   } catch (err) {
-    if (err.code === 'version_conflict') {
-      // Пока пользователь объединял текст, сервер снова изменился.
-      // Обновляем правую колонку, не трогая его итоговый текст.
-      await refreshMergeServer()
-    }
-  } finally {
-    mergeSubmitting.value = false
+    console.error('[submitChanges] fail', err.code, err.message)
   }
 }
 
@@ -196,6 +136,37 @@ function setDraft(conflict, value) {
 }
 
 const resolvingId = ref(null)
+const botAssigningId = ref(null)
+const botAssigned = ref({})
+let unsubscribeEvents = null
+
+async function assignConflictToBot(conflict) {
+  if (botAssigningId.value !== null || botAssigned.value[conflict.id]) return
+
+  botAssigningId.value = conflict.id
+  try {
+    await editorStore.assignConflictToBot(conflict.id)
+    await editorStore.loadConflicts()
+    const stillUnresolved = editorStore.conflicts.some(
+      (item) => String(item.id) === String(conflict.id)
+    )
+    if (stillUnresolved) {
+      botAssigned.value = { ...botAssigned.value, [conflict.id]: true }
+    }
+  } catch (error) {
+    const messages = {
+      bot_unavailable: 'Bot Agent сейчас не подключён',
+      conflict_not_found_or_resolved: 'Конфликт уже разрешён или не найден',
+      bot_delivery_failed: 'Не удалось передать конфликт боту',
+    }
+    window.alert(messages[error.code] || error.message || 'Не удалось назначить конфликт боту')
+    if (error.code === 'conflict_not_found_or_resolved') {
+      await editorStore.loadConflicts()
+    }
+  } finally {
+    botAssigningId.value = null
+  }
+}
 
 const MARKER_LINE_RE = /^(<<<|===|>>>)\s*$/
 const PLACEHOLDERS = new Set(['(пусто)', '(пустая вставка)'])
@@ -498,6 +469,20 @@ async function saveTitle() {
                     :disabled="resolvingId !== null && resolvingId !== conflict.id"
                     @click="resolveEdited(conflict)"
                   />
+
+                  <Button
+                    :label="botAssigned[conflict.id] ? 'Передан боту' : 'Решить с помощью бота'"
+                    icon="pi pi-sparkles"
+                    severity="help"
+                    outlined
+                    size="small"
+                    :loading="botAssigningId === conflict.id"
+                    :disabled="botAssigned[conflict.id] || botAssigningId !== null || resolvingId !== null"
+                    @click="assignConflictToBot(conflict)"
+                  />
+                  <small v-if="botAssigned[conflict.id]" class="text-color-secondary">
+                    Бот получил конфликт. Результат появится после завершения решения.
+                  </small>
                 </div>
               </div>
 
@@ -510,80 +495,7 @@ async function saveTitle() {
         </div>
 
       </div>
-
-      <Dialog
-        v-model:visible="mergeDialogVisible"
-        modal
-        header="Обнаружена устаревшая версия"
-        :style="{ width: 'min(1100px, 96vw)' }"
-        :closable="!mergeSubmitting"
-        :close-on-escape="!mergeSubmitting"
-      >
-        <p class="text-color-secondary mt-0">
-          Ваши изменения основаны на версии {{ mergeLocalVersion }}.
-          На сервере уже находится версия {{ mergeServerVersion ?? '…' }}.
-          Слева отредактируйте серверный текст, добавив нужные изменения из локальной версии справа.
-        </p>
-
-        <div class="grid">
-          <div class="col-12 lg:col-6">
-            <div class="flex align-items-center justify-content-between mb-2">
-              <strong>Серверная версия (можно редактировать)</strong>
-              <div class="flex align-items-center gap-2">
-                <Tag :value="`Версия ${mergeServerVersion ?? '—'}`" severity="info" />
-                <Button
-                  icon="pi pi-refresh"
-                  text
-                  rounded
-                  size="small"
-                  aria-label="Обновить серверную версию"
-                  :loading="mergeLoading"
-                  @click="refreshMergeServer"
-                />
-              </div>
-            </div>
-            <Textarea
-              v-model="mergeServerText"
-              class="w-full font-mono"
-              rows="14"
-              autoResize
-              :disabled="mergeLoading || mergeSubmitting"
-            />
-          </div>
-
-          <div class="col-12 lg:col-6">
-            <div class="flex align-items-center justify-content-between mb-2">
-              <strong>Локальная версия (только просмотр)</strong>
-              <Tag :value="`Версия ${mergeLocalVersion}`" severity="warn" />
-            </div>
-            <Textarea
-              v-model="mergeLocalText"
-              class="w-full font-mono"
-              rows="14"
-              autoResize
-              readonly
-            />
-          </div>
-        </div>
-
-        <template #footer>
-          <Button
-            label="Отмена"
-            severity="secondary"
-            text
-            :disabled="mergeSubmitting"
-            @click="mergeDialogVisible = false"
-          />
-          <Button
-            label="Отправить объединённый текст"
-            icon="pi pi-send"
-            :loading="mergeSubmitting"
-            :disabled="mergeLoading || mergeServerVersion == null"
-            @click="submitMergedText"
-          />
-        </template>
-      </Dialog>
-
+      
     </template>
   </div>
 </template>

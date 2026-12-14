@@ -54,6 +54,13 @@ export const api = {
     return result.conflicts ?? []
   },
 
+  assignConflictToBot(documentId, conflictId) {
+    return websocket.request('bot.assign_conflict', {
+      document_id: documentId,
+      conflict_id: conflictId,
+    })
+  },
+
   resolveConflict(documentId, conflictId, resolutionText) {
     return websocket.request('conflict.resolve', {
       document_id: documentId,

@@ -83,7 +83,7 @@ export const useEditorStore = defineStore('editor', {
     }
   },
 
-    async submitChanges({ batchId, operations, baseVersion = this.document?.version }) {
+    async submitChanges({ batchId, operations }) {
     if (!this.document) throw new Error('Документ не открыт')
     if (!Array.isArray(operations) || operations.length === 0) {
       throw new Error('Нет операций для отправки')
@@ -96,7 +96,7 @@ export const useEditorStore = defineStore('editor', {
       const result = await api.submitChanges({
         documentId: this.document.id,
         batchId,
-        baseVersion,
+        baseVersion: this.document.version,
         operations,
       })
 
@@ -140,6 +140,32 @@ export const useEditorStore = defineStore('editor', {
       } catch (error) {
         this.error = error.message
         return []
+      }
+    },
+
+    async assignConflictToBot(conflictId) {
+      if (!this.document) throw new Error('Документ не открыт')
+      return api.assignConflictToBot(this.document.id, conflictId)
+    },
+
+    applyServerEvent(message) {
+      const payload = message?.payload ?? {}
+      if (!this.document || String(payload.document_id) !== String(this.document.id)) return
+
+      if (message.type === 'document.updated' && !this.isDirty) {
+        if (payload.version != null) this.document.version = payload.version
+        if (typeof payload.content === 'string') {
+          this.content = payload.content
+          this.originalContent = payload.content
+        }
+      }
+
+      if (message.type === 'conflict.created') {
+        this.loadConflicts()
+      }
+
+      if (message.type === 'conflict.resolved') {
+        this.loadConflicts()
       }
     },
 

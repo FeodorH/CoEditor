@@ -13,6 +13,23 @@
         (catch Exception e
           (log/warn e "Не удалось отправить событие" cid))))))
 
+(defn send-to-connection [connection-id event]
+  (when-let [{:keys [channel]} (registry/connection-info connection-id)]
+    (try
+      (http/send! channel (json/generate-string event))
+      true
+      (catch Exception e
+        (log/warn e "Не удалось отправить событие соединению" connection-id)
+        false))))
+
+(defn bot-conflict-assigned [connection-id document-id conflict]
+  (send-to-connection connection-id
+                      {:type "bot.conflict_assigned"
+                       :event_id (ids/new-event-id)
+                       :payload {:document_id document-id
+                                 :conflict_id (:id conflict)
+                                 :conflict (select-keys conflict [:original_text :variants])}}))
+
 (defn document-updated [document-id version content updated-by]
   (broadcast-to-document document-id
                          {:type "document.updated"

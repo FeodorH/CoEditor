@@ -8,7 +8,12 @@
 (defn list-conflicts [ds document-id status]
   (conflicts/list-by-document ds document-id status))
 
-(defn resolve-conflict! [ds document-id conflict-id resolution-text resolved-by]
+(defn get-unresolved-conflict [ds document-id conflict-id]
+  (some #(when (= conflict-id (:id %)) %)
+        (filter #(= "unresolved" (:status %))
+                (conflicts/list-by-document ds document-id "unresolved"))))
+
+(defn resolve-conflict! [ds document-id conflict-id resolution-text resolved-by resolver-type]
          (db/with-tx [tx]
            (let [doc (docs/lock-by-id tx document-id)
                  _ (when-not doc
@@ -26,7 +31,8 @@
                                                         (text/length-cp (:original_text conflict))
                                                         resolution-text)
                      new-version (:version (docs/update-content! tx document-id new-content))]
-                 (conflicts/mark-resolved! tx conflict-id resolution-text resolved-by "resolved_by_human")
+                 (conflicts/mark-resolved! tx conflict-id resolution-text resolved-by
+                                           (if (= resolver-type :bot) "resolved_by_bot" "resolved_by_human"))
                  {:conflict_id conflict-id
                   :result "resolved"
                   :version new-version
